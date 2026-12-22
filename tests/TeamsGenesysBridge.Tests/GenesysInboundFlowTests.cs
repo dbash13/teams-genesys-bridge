@@ -6,17 +6,22 @@ using Microsoft.Teams.Apps;
 using Microsoft.Teams.Core.Schema;
 using TeamsGenesysBridge.Configuration;
 using TeamsGenesysBridge.Correlation;
+using TeamsGenesysBridge.Diagnostics;
 using TeamsGenesysBridge.Genesys;
 using TeamsGenesysBridge.Security;
 using TeamsGenesysBridge.Teams;
 
 namespace TeamsGenesysBridge.Tests;
 
-public sealed class GenesysInboundFlowTests
+public sealed class GenesysInboundFlowTests : IDisposable
 {
     private const string AllowedTenantId = "11111111-1111-1111-1111-111111111111";
     private const string IntegrationId = "integration-client-a";
     private const string WebhookSecret = "strong-webhook-secret-1234";
+
+    private readonly BridgeMetrics _metrics = new();
+
+    public void Dispose() => _metrics.Dispose();
 
     [Fact]
     public async Task GenesysClient_PostsExpectedOpenMessagingPayloadAndTruncatesSafely()
@@ -76,6 +81,7 @@ public sealed class GenesysInboundFlowTests
         CancellationToken ct = TestContext.Current.CancellationToken;
         var recordingGenesys = new RecordingGenesysClient();
         (TeamsInboundHandler handler, RecipientIdCodec codec) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
 
         MessageActivity activity = CreateMessageActivity(
             tenantId: AllowedTenantId,
@@ -84,15 +90,83 @@ public sealed class GenesysInboundFlowTests
             serviceUrl: "https://smba.trafficmanager.net/emea/",
             text: "Hello agent");
 
-        await handler.HandleActivityAsync(activity, ct);
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
 
         Assert.Single(recordingGenesys.Sent);
+        Assert.Empty(replies);
         SentGenesysMessage sent = recordingGenesys.Sent[0];
         Assert.Equal("Hello agent", sent.Text);
         Assert.Equal("Alice", sent.SenderDisplayName);
         Assert.True(codec.TryDecode(sent.CorrelationRecipientId, out TeamsConversationTarget? decoded));
         Assert.Equal("conv-123", decoded.ConversationId);
         Assert.Equal(new Uri("https://smba.trafficmanager.net/emea"), decoded.ServiceUrl);
+    }
+
+    [Fact]
+    public async Task TeamsInboundHandler_NotifiesUserWhenAttachmentHasNoText()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-123",
+            "https://smba.trafficmanager.net/emea/",
+            text: string.Empty,
+            includeAttachment: true);
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Empty(recordingGenesys.Sent);
+        Assert.Single(replies);
+        Assert.Contains("Attachments without text", replies[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TeamsInboundHandler_NotifiesUserWhenMessageIsTruncated()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys, maxMessageTextLength: 10);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-123",
+            "https://smba.trafficmanager.net/emea/",
+            text: "0123456789ABCDEF");
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Single(recordingGenesys.Sent);
+        Assert.Equal("0123456789", recordingGenesys.Sent[0].Text);
+        Assert.Single(replies);
+        Assert.Contains("truncated", replies[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task TeamsInboundHandler_NotifiesUserWhenGenesysDeliveryFails()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var failingGenesys = new FailingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(failingGenesys);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-123",
+            "https://smba.trafficmanager.net/emea/",
+            text: "Hello agent");
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Single(replies);
+        Assert.Contains("could not be delivered", replies[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -109,6 +183,7 @@ public sealed class GenesysInboundFlowTests
         CancellationToken ct = TestContext.Current.CancellationToken;
         var recordingGenesys = new RecordingGenesysClient();
         (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
 
         MessageActivity activity = CreateMessageActivity(
             tenantId,
@@ -117,17 +192,29 @@ public sealed class GenesysInboundFlowTests
             serviceUrl,
             text);
 
-        await handler.HandleActivityAsync(activity, ct);
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
 
         Assert.Empty(recordingGenesys.Sent);
+        Assert.Empty(replies);
     }
 
-    private static (TeamsInboundHandler Handler, RecipientIdCodec Codec) CreateInboundHandler(
-        IGenesysClient genesysClient)
+    private static Func<string, CancellationToken, Task> RecordReply(List<string> replies)
+    {
+        return (text, _) =>
+        {
+            replies.Add(text);
+            return Task.CompletedTask;
+        };
+    }
+
+    private (TeamsInboundHandler Handler, RecipientIdCodec Codec) CreateInboundHandler(
+        IGenesysClient genesysClient,
+        int maxMessageTextLength = 4_000)
     {
         IOptions<BridgeOptions> options = Options.Create(new BridgeOptions
         {
             AllowedTenantId = AllowedTenantId,
+            MaxMessageTextLength = maxMessageTextLength,
             Genesys = new GenesysOptions
             {
                 IntegrationId = IntegrationId,
@@ -145,6 +232,7 @@ public sealed class GenesysInboundFlowTests
             codec,
             genesysClient,
             options,
+            _metrics,
             NullLogger<TeamsInboundHandler>.Instance);
 
         return (handler, codec);
@@ -155,18 +243,33 @@ public sealed class GenesysInboundFlowTests
         string conversationTenantId,
         string conversationId,
         string serviceUrl,
-        string text)
+        string text,
+        bool includeAttachment = false)
     {
-        string json = JsonSerializer.Serialize(new
-        {
-            type = "message",
-            id = "teams-msg-1",
-            text,
-            serviceUrl,
-            from = new { id = "user-1", name = "Alice" },
-            conversation = new { id = conversationId, tenantId = conversationTenantId },
-            channelData = new { tenant = new { id = tenantId } }
-        });
+        object payload = includeAttachment
+            ? new
+            {
+                type = "message",
+                id = "teams-msg-1",
+                text,
+                serviceUrl,
+                from = new { id = "user-1", name = "Alice" },
+                conversation = new { id = conversationId, tenantId = conversationTenantId },
+                channelData = new { tenant = new { id = tenantId } },
+                attachments = new[] { new { contentType = "image/png", name = "screenshot.png" } }
+            }
+            : new
+            {
+                type = "message",
+                id = "teams-msg-1",
+                text,
+                serviceUrl,
+                from = new { id = "user-1", name = "Alice" },
+                conversation = new { id = conversationId, tenantId = conversationTenantId },
+                channelData = new { tenant = new { id = tenantId } }
+            };
+
+        string json = JsonSerializer.Serialize(payload);
 
         CoreActivity core = JsonSerializer.Deserialize<CoreActivity>(json, JsonSerializerOptions.Web)
             ?? throw new InvalidOperationException("Failed to deserialize CoreActivity.");
@@ -192,6 +295,19 @@ public sealed class GenesysInboundFlowTests
         {
             Sent.Add(new SentGenesysMessage(correlationRecipientId, senderDisplayName, text, externalMessageId));
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FailingGenesysClient : IGenesysClient
+    {
+        public Task SendInboundTextMessageAsync(
+            string correlationRecipientId,
+            string? senderDisplayName,
+            string text,
+            string? externalMessageId,
+            CancellationToken cancellationToken)
+        {
+            return Task.FromException(new HttpRequestException("Genesys unavailable", null, HttpStatusCode.ServiceUnavailable));
         }
     }
 

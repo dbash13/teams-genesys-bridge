@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -28,6 +29,7 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
     {
         _factory = factory;
         _factory.SentMessages.Clear();
+        _factory.NextSendException = null;
         _codec = RecipientIdCodecTests.CreateCodec(AllowedTenantId, IntegrationId, WebhookSecret);
     }
 
@@ -44,6 +46,29 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.True(response.Headers.CacheControl?.NoStore);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-a-valid-jwt")]
+    [InlineData("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhdHRhY2tlciJ9.invalid")]
+    public async Task TeamsMessagesEndpoint_RejectsMissingOrForgedJwtWith401(string? bearerToken)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/messages")
+        {
+            Content = new StringContent("{\"type\":\"message\",\"text\":\"hello\"}", Encoding.UTF8, "application/json")
+        };
+
+        if (bearerToken is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]
@@ -123,6 +148,46 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
         Assert.Empty(_factory.SentMessages);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task Webhook_ReturnsOkToStopGenesysRetriesOnPermanentTeams4xxErrors(HttpStatusCode permanentStatus)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+        _factory.NextSendException = new HttpRequestException("Permanent Teams error", null, permanentStatus);
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-blocked-user",
+            new Uri("https://smba.trafficmanager.net/emea")));
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Agent reply"));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Webhook_Returns500OnTransientTeamsErrorsSoGenesysCanRetry()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+        _factory.NextSendException = new HttpRequestException("Teams rate limited", null, HttpStatusCode.TooManyRequests);
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-rate-limited",
+            new Uri("https://smba.trafficmanager.net/emea")));
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Agent reply"));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+    }
+
     [Fact]
     public async Task Webhook_RoutesConcurrentUsersWithoutCrossTalk()
     {
@@ -193,6 +258,7 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
     public sealed class BridgeAppFactory : WebApplicationFactory<Program>
     {
         public ConcurrentBag<SentTeamsMessage> SentMessages { get; } = [];
+        public Exception? NextSendException { get; set; }
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -209,12 +275,12 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<ITeamsProactiveSender>();
-                services.AddSingleton<ITeamsProactiveSender>(new RecordingTeamsSender(SentMessages));
+                services.AddSingleton<ITeamsProactiveSender>(new RecordingTeamsSender(this));
             });
         }
     }
 
-    private sealed class RecordingTeamsSender(ConcurrentBag<SentTeamsMessage> bag) : ITeamsProactiveSender
+    private sealed class RecordingTeamsSender(BridgeAppFactory factory) : ITeamsProactiveSender
     {
         public Task SendTextAsync(
             string conversationId,
@@ -222,7 +288,12 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
             string text,
             CancellationToken cancellationToken)
         {
-            bag.Add(new SentTeamsMessage(conversationId, serviceUrl, text));
+            if (factory.NextSendException is { } ex)
+            {
+                return Task.FromException(ex);
+            }
+
+            factory.SentMessages.Add(new SentTeamsMessage(conversationId, serviceUrl, text));
             return Task.CompletedTask;
         }
     }
