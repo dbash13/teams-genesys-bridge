@@ -33,6 +33,9 @@ public sealed class BridgeOptions
     public string UnsupportedAttachmentReply { get; init; } =
         "Attachments without text are not currently supported. Please send a text message.";
 
+    public string UnsupportedAttachmentWithTextNotice { get; init; } =
+        "Your text was delivered, but file and image attachments are not currently supported.";
+
     public string GenesysDeliveryFailedReply { get; init; } =
         "Your message could not be delivered right now. Please try again in a moment.";
 

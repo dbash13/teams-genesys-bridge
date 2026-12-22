@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Microsoft.Teams.Apps;
+using OpenTelemetry.Metrics;
 using TeamsGenesysBridge.Configuration;
 using TeamsGenesysBridge.Correlation;
 using TeamsGenesysBridge.Diagnostics;
@@ -71,6 +72,10 @@ if (trustForwardedHeaders)
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<BridgeMetrics>();
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(metrics => metrics
+        .AddMeter(BridgeMetrics.MeterName)
+        .AddPrometheusExporter());
 builder.Services.AddSingleton<ServiceUrlValidator>();
 builder.Services.AddSingleton<TenantIsolationGuard>();
 builder.Services.AddSingleton<GenesysSignatureValidator>();
@@ -131,6 +136,7 @@ TeamsInboundHandler inboundHandler = app.Services.GetRequiredService<TeamsInboun
 teams.OnMessage(inboundHandler.HandleMessageAsync);
 
 app.MapGenesysWebhook();
+app.MapPrometheusScrapingEndpoint("/metrics");
 app.MapHealthChecks("/health/live", new() { Predicate = check => check.Tags.Contains("live") });
 app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 

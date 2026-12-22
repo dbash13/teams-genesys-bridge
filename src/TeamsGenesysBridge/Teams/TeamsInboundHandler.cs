@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using Microsoft.Teams.Apps;
+using Microsoft.Teams.Apps.Schema;
 using TeamsGenesysBridge.Configuration;
 using TeamsGenesysBridge.Correlation;
 using TeamsGenesysBridge.Diagnostics;
@@ -56,10 +57,11 @@ public sealed class TeamsInboundHandler(
 
         string safeConversationId = LogSanitizer.Sanitize(conversationId);
         string safeMessageId = LogSanitizer.Sanitize(activity.Id);
+        bool hasUnsupportedAttachments = HasUnsupportedAttachments(activity.Attachments);
 
         if (string.IsNullOrWhiteSpace(activity.Text))
         {
-            if (activity.Attachments is { Count: > 0 })
+            if (hasUnsupportedAttachments)
             {
                 metrics.RecordInboundRejected("attachment_without_text");
                 await TrySendReplyAsync(sendReplyAsync, _options.UnsupportedAttachmentReply, safeConversationId, cancellationToken);
@@ -98,6 +100,30 @@ public sealed class TeamsInboundHandler(
         {
             await TrySendReplyAsync(sendReplyAsync, _options.MessageTooLongNotice, safeConversationId, cancellationToken);
         }
+
+        if (hasUnsupportedAttachments)
+        {
+            await TrySendReplyAsync(sendReplyAsync, _options.UnsupportedAttachmentWithTextNotice, safeConversationId, cancellationToken);
+        }
+    }
+
+    private static bool HasUnsupportedAttachments(IList<TeamsAttachment>? attachments)
+    {
+        if (attachments is null || attachments.Count == 0)
+        {
+            return false;
+        }
+
+        // Teams frequently includes a synthetic text/html attachment on normal formatted text messages.
+        foreach (TeamsAttachment attachment in attachments)
+        {
+            if (!string.Equals(attachment.ContentType, "text/html", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task TrySendReplyAsync(
