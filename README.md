@@ -92,3 +92,10 @@ helm upgrade --install bridge-<client> ./deploy/helm/teams-genesys-bridge \
 When exposing via **Cloudflare Tunnel**, route only `/api/messages` and `/api/genesys/webhook` (never `/health/*`) and bypass *Bot Fight Mode* / *Managed Challenge* for those two API paths in Cloudflare WAF.
 
 For deploying without Helm (plain `kubectl apply` on AKS or a standalone hardened Docker/Podman container), see [docs/deploy-without-helm.md](./docs/deploy-without-helm.md).
+
+## License
+
+This project is licensed under the **PolyForm Noncommercial License 1.0.0** (`PolyForm-Noncommercial-1.0.0`). See [LICENSE](./LICENSE) and [NOTICE](./NOTICE) for full terms.
+
+- **Attribution required:** any redistribution must preserve the license text/URL and the `Required Notice:` line in [NOTICE](./NOTICE).
+- **Noncommercial only:** commercial use is prohibited except under a separate commercial license or written authorization granted by the copyright holder.
