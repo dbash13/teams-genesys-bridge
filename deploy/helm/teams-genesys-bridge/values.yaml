@@ -4,9 +4,9 @@ fullnameOverride: ""
 replicaCount: 2
 
 image:
-  registry: "example.azurecr.io"
+  registry: "ghcr.io/dbash13"
   repository: "teams-genesys-bridge"
-  # Required per release: immutable tag (e.g. "0.1.0-abc1234"). "latest" is rejected.
+  # Required per release: immutable tag (e.g. "0.1.0"). "latest" is rejected.
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
