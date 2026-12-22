@@ -23,6 +23,21 @@ bridge:
 
 secrets:
   existingSecretName: "bridge-acme-genesys-secrets"
+  keys:
+    genesysClientId: "genesys-client-id"
+    genesysClientSecret: "genesys-client-secret"
+    genesysWebhookSecret: "genesys-webhook-secret"
+    correlationSecret: "correlation-secret"
+
+# Restrict pod ingress on port 8080 to only the shared cloudflared (or ingress-nginx) pods.
+networkPolicy:
+  enabled: true
+  ingressNamespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: "cloudflared"
+  ingressPodSelector:
+    matchLabels:
+      app.kubernetes.io/name: "cloudflared"
 
 # Default exposure is "cloudflare" (Cloudflare Tunnel -> ClusterIP Service).
 # Switch exposure.mode to "ingress" to provision a standard Kubernetes TLS Ingress instead.

@@ -62,6 +62,10 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           env:
             - name: ASPNETCORE_ENVIRONMENT
               value: "Production"
@@ -78,7 +82,7 @@ spec:
             - name: Bridge__AllowedTenantId
               value: "00000000-0000-0000-0000-000000000003"
             - name: Bridge__ShutdownTimeoutSeconds
-              value: "25"
+              value: "20"
             - name: Bridge__Genesys__ApiBaseUrl
               value: "https://api.mypurecloud.ie"
             - name: Bridge__Genesys__LoginBaseUrl
@@ -101,6 +105,11 @@ spec:
                 secretKeyRef:
                   name: bridge-acme-genesys-secrets
                   key: genesys-webhook-secret
+            - name: Bridge__CorrelationSecret
+              valueFrom:
+                secretKeyRef:
+                  name: bridge-acme-genesys-secrets
+                  key: correlation-secret
           startupProbe:
             httpGet:
               path: /health/ready
@@ -126,6 +135,14 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: teams-genesys-bridge
+              app.kubernetes.io/instance: bridge-acme
 ---
 apiVersion: v1
 kind: Service

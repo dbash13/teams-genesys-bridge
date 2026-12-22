@@ -30,7 +30,7 @@ bridge:
   allowedTenantId: ""
   maxRequestBodyBytes: 262144
   maxMessageTextLength: 4000
-  shutdownTimeoutSeconds: 25
+  shutdownTimeoutSeconds: 20
   trustForwardedHeaders: false
   knownProxies: []
   allowedServiceUrlHosts:
@@ -100,6 +100,13 @@ podDisruptionBudget:
   minAvailable: 1
 
 terminationGracePeriodSeconds: 30
+preStopSleepSeconds: 5
+
+topologySpreadConstraints:
+  enabled: true
+  maxSkew: 1
+  topologyKey: "kubernetes.io/hostname"
+  whenUnsatisfiable: "ScheduleAnyway"
 
 resources:
   requests:
