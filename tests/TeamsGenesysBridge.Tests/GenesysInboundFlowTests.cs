@@ -1,0 +1,211 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Teams.Apps;
+using Microsoft.Teams.Core.Schema;
+using TeamsGenesysBridge.Configuration;
+using TeamsGenesysBridge.Correlation;
+using TeamsGenesysBridge.Genesys;
+using TeamsGenesysBridge.Security;
+using TeamsGenesysBridge.Teams;
+
+namespace TeamsGenesysBridge.Tests;
+
+public sealed class GenesysInboundFlowTests
+{
+    private const string AllowedTenantId = "11111111-1111-1111-1111-111111111111";
+    private const string IntegrationId = "integration-client-a";
+    private const string WebhookSecret = "strong-webhook-secret-1234";
+
+    [Fact]
+    public async Task GenesysClient_PostsExpectedOpenMessagingPayloadAndTruncatesSafely()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string? capturedPath = null;
+        string? capturedBody = null;
+
+        using var handler = new CaptureHttpMessageHandler((req, body) =>
+        {
+            capturedPath = req.RequestUri?.PathAndQuery;
+            capturedBody = body;
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+
+        using var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://api.mypurecloud.ie/")
+        };
+
+        var fakeTime = new GenesysTokenProviderTests.AdjustableTimeProvider(
+            new DateTimeOffset(2026, 12, 22, 16, 0, 0, TimeSpan.Zero));
+
+        var client = new GenesysClient(
+            httpClient,
+            Options.Create(new BridgeOptions
+            {
+                MaxMessageTextLength = 10,
+                Genesys = new GenesysOptions { IntegrationId = IntegrationId }
+            }),
+            fakeTime,
+            NullLogger<GenesysClient>.Instance);
+
+        await client.SendInboundTextMessageAsync(
+            correlationRecipientId: "v1.payload.tag",
+            senderDisplayName: "Alice",
+            text: "0123456789ABCDEF",
+            externalMessageId: "msg-123",
+            ct);
+
+        Assert.Equal($"/api/v2/conversations/messages/{IntegrationId}/inbound/open/message", capturedPath);
+        Assert.NotNull(capturedBody);
+
+        using JsonDocument doc = JsonDocument.Parse(capturedBody);
+        JsonElement root = doc.RootElement;
+        Assert.Equal("0123456789", root.GetProperty("text").GetString());
+        JsonElement channel = root.GetProperty("channel");
+        Assert.Equal("msg-123", channel.GetProperty("messageId").GetString());
+        Assert.Equal("v1.payload.tag", channel.GetProperty("from").GetProperty("id").GetString());
+        Assert.Equal("Opaque", channel.GetProperty("from").GetProperty("idType").GetString());
+        Assert.Equal("Alice", channel.GetProperty("from").GetProperty("nickname").GetString());
+    }
+
+    [Fact]
+    public async Task TeamsInboundHandler_ForwardsAuthorizedMessageWithSignedCorrelationId()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, RecipientIdCodec codec) = CreateInboundHandler(recordingGenesys);
+
+        MessageActivity activity = CreateMessageActivity(
+            tenantId: AllowedTenantId,
+            conversationTenantId: AllowedTenantId,
+            conversationId: "conv-123",
+            serviceUrl: "https://smba.trafficmanager.net/emea/",
+            text: "Hello agent");
+
+        await handler.HandleActivityAsync(activity, ct);
+
+        Assert.Single(recordingGenesys.Sent);
+        SentGenesysMessage sent = recordingGenesys.Sent[0];
+        Assert.Equal("Hello agent", sent.Text);
+        Assert.Equal("Alice", sent.SenderDisplayName);
+        Assert.True(codec.TryDecode(sent.CorrelationRecipientId, out TeamsConversationTarget? decoded));
+        Assert.Equal("conv-123", decoded.ConversationId);
+        Assert.Equal(new Uri("https://smba.trafficmanager.net/emea"), decoded.ServiceUrl);
+    }
+
+    [Theory]
+    [InlineData("99999999-9999-9999-9999-999999999999", "99999999-9999-9999-9999-999999999999", "https://smba.trafficmanager.net/emea/", "Hi")]
+    [InlineData(AllowedTenantId, "99999999-9999-9999-9999-999999999999", "https://smba.trafficmanager.net/emea/", "Hi")]
+    [InlineData(AllowedTenantId, AllowedTenantId, "https://attacker.trafficmanager.net/emea/", "Hi")]
+    [InlineData(AllowedTenantId, AllowedTenantId, "https://smba.trafficmanager.net/emea/", "   ")]
+    public async Task TeamsInboundHandler_DropsUnauthorizedMismatchedUntrustedOrEmptyMessages(
+        string tenantId,
+        string conversationTenantId,
+        string serviceUrl,
+        string text)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+
+        MessageActivity activity = CreateMessageActivity(
+            tenantId,
+            conversationTenantId,
+            "conv-123",
+            serviceUrl,
+            text);
+
+        await handler.HandleActivityAsync(activity, ct);
+
+        Assert.Empty(recordingGenesys.Sent);
+    }
+
+    private static (TeamsInboundHandler Handler, RecipientIdCodec Codec) CreateInboundHandler(
+        IGenesysClient genesysClient)
+    {
+        IOptions<BridgeOptions> options = Options.Create(new BridgeOptions
+        {
+            AllowedTenantId = AllowedTenantId,
+            Genesys = new GenesysOptions
+            {
+                IntegrationId = IntegrationId,
+                WebhookSecret = WebhookSecret
+            }
+        });
+
+        var serviceUrlValidator = new ServiceUrlValidator(options);
+        var isolationGuard = new TenantIsolationGuard(options);
+        var codec = new RecipientIdCodec(options, serviceUrlValidator);
+
+        var handler = new TeamsInboundHandler(
+            isolationGuard,
+            serviceUrlValidator,
+            codec,
+            genesysClient,
+            options,
+            NullLogger<TeamsInboundHandler>.Instance);
+
+        return (handler, codec);
+    }
+
+    private static MessageActivity CreateMessageActivity(
+        string tenantId,
+        string conversationTenantId,
+        string conversationId,
+        string serviceUrl,
+        string text)
+    {
+        string json = JsonSerializer.Serialize(new
+        {
+            type = "message",
+            id = "teams-msg-1",
+            text,
+            serviceUrl,
+            from = new { id = "user-1", name = "Alice" },
+            conversation = new { id = conversationId, tenantId = conversationTenantId },
+            channelData = new { tenant = new { id = tenantId } }
+        });
+
+        CoreActivity core = JsonSerializer.Deserialize<CoreActivity>(json, JsonSerializerOptions.Web)
+            ?? throw new InvalidOperationException("Failed to deserialize CoreActivity.");
+        return MessageActivity.FromActivity(core);
+    }
+
+    private sealed record SentGenesysMessage(
+        string CorrelationRecipientId,
+        string? SenderDisplayName,
+        string Text,
+        string? ExternalMessageId);
+
+    private sealed class RecordingGenesysClient : IGenesysClient
+    {
+        public List<SentGenesysMessage> Sent { get; } = [];
+
+        public Task SendInboundTextMessageAsync(
+            string correlationRecipientId,
+            string? senderDisplayName,
+            string text,
+            string? externalMessageId,
+            CancellationToken cancellationToken)
+        {
+            Sent.Add(new SentGenesysMessage(correlationRecipientId, senderDisplayName, text, externalMessageId));
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class CaptureHttpMessageHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> responder)
+        : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            string? body = request.Content is not null
+                ? await request.Content.ReadAsStringAsync(cancellationToken)
+                : null;
+            return responder(request, body);
+        }
+    }
+}

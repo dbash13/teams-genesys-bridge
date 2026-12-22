@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using TeamsGenesysBridge.Configuration;
 using TeamsGenesysBridge.Correlation;
@@ -29,6 +30,52 @@ public sealed class RecipientIdCodecTests
         Assert.NotNull(result);
         Assert.Equal(original.ConversationId, result.ConversationId);
         Assert.Equal(new Uri(expectedNormalized), result.ServiceUrl);
+    }
+
+    [Fact]
+    public void TryDecode_AcceptsTokensFromPreviousKeyDuringZeroDowntimeRotation()
+    {
+        RecipientIdCodec beforeRotation = CreateCodec(
+            tenantId: "11111111-1111-1111-1111-111111111111",
+            integrationId: "integration-client-a",
+            webhookSecret: "webhook-secret-12345678",
+            correlationSecret: "old-correlation-secret-01");
+
+        RecipientIdCodec duringRotation = CreateCodec(
+            tenantId: "11111111-1111-1111-1111-111111111111",
+            integrationId: "integration-client-a",
+            webhookSecret: "webhook-secret-12345678",
+            correlationSecret: "new-correlation-secret-02",
+            previousCorrelationSecret: "old-correlation-secret-01");
+
+        var target = new TeamsConversationTarget("conv-open-chat", new Uri("https://smba.trafficmanager.net/emea"));
+        string legacyToken = beforeRotation.Encode(target);
+        string freshToken = duringRotation.Encode(target);
+
+        Assert.NotEqual(legacyToken, freshToken);
+        Assert.True(duringRotation.TryDecode(legacyToken, out TeamsConversationTarget? decodedLegacy));
+        Assert.True(duringRotation.TryDecode(freshToken, out TeamsConversationTarget? decodedFresh));
+        Assert.Equal("conv-open-chat", decodedLegacy.ConversationId);
+        Assert.Equal("conv-open-chat", decodedFresh.ConversationId);
+    }
+
+    [Fact]
+    public void ServiceUrlValidator_ConfigurationReplacesDefaultHostsWithoutMerging()
+    {
+        IConfiguration config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Bridge:AllowedServiceUrlHosts:0"] = "custom.teams.example.com"
+            })
+            .Build();
+
+        var bound = new BridgeOptions();
+        config.GetSection(BridgeOptions.SectionName).Bind(bound);
+        var validator = new ServiceUrlValidator(Options.Create(bound));
+
+        Assert.True(validator.IsAllowed(new Uri("https://custom.teams.example.com/emea")));
+        Assert.False(validator.IsAllowed(new Uri("https://smba.trafficmanager.net/emea")));
+        Assert.False(validator.IsAllowed(new Uri("https://api.botframework.com/")));
     }
 
     [Fact]
@@ -76,6 +123,7 @@ public sealed class RecipientIdCodecTests
 
     [Theory]
     [InlineData("http://smba.trafficmanager.net/emea")]
+    [InlineData("https://attacker.trafficmanager.net/emea")]
     [InlineData("https://evil.example.com/emea")]
     [InlineData("https://eviltrafficmanager.net/emea")]
     [InlineData("https://127.0.0.1/emea")]
@@ -93,11 +141,15 @@ public sealed class RecipientIdCodecTests
     internal static RecipientIdCodec CreateCodec(
         string tenantId,
         string integrationId,
-        string webhookSecret)
+        string webhookSecret,
+        string? correlationSecret = null,
+        string? previousCorrelationSecret = null)
     {
         IOptions<BridgeOptions> options = Options.Create(new BridgeOptions
         {
             AllowedTenantId = tenantId,
+            CorrelationSecret = correlationSecret,
+            PreviousCorrelationSecret = previousCorrelationSecret,
             Genesys = new GenesysOptions
             {
                 IntegrationId = integrationId,
