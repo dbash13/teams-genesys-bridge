@@ -21,7 +21,8 @@ public sealed class RecipientIdCodec
     private const string CompactServiceUrlAlias = "@s/";
 
     private readonly ServiceUrlValidator _serviceUrlValidator;
-    private readonly byte[] _signingKey;
+    private readonly byte[] _primarySigningKey;
+    private readonly byte[]? _previousSigningKey;
 
     public RecipientIdCodec(IOptions<BridgeOptions> options, ServiceUrlValidator serviceUrlValidator)
     {
@@ -31,17 +32,21 @@ public sealed class RecipientIdCodec
         BridgeOptions cfg = options.Value;
         _serviceUrlValidator = serviceUrlValidator;
 
-        string masterSecret = !string.IsNullOrWhiteSpace(cfg.CorrelationSecret)
-            ? cfg.CorrelationSecret.Trim()
-            : cfg.Genesys.WebhookSecret;
-
-        // Bind the derived key to this client's tenant and integration so correlation IDs cannot be replayed across clients.
-        byte[] ikm = Encoding.UTF8.GetBytes(masterSecret);
+        // Bind derived keys to this client's tenant and integration so correlation IDs cannot be replayed across clients.
         byte[] salt = Encoding.UTF8.GetBytes("teams-genesys-bridge:correlation-salt:v1");
         byte[] info = Encoding.UTF8.GetBytes(
             $"teams-genesys-bridge:recipient-id:v1|{cfg.AllowedTenantId.Trim().ToLowerInvariant()}|{cfg.Genesys.IntegrationId.Trim().ToLowerInvariant()}");
 
-        _signingKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, outputLength: 32, salt, info);
+        string primaryMaster = !string.IsNullOrWhiteSpace(cfg.CorrelationSecret)
+            ? cfg.CorrelationSecret.Trim()
+            : cfg.Genesys.WebhookSecret;
+
+        _primarySigningKey = DeriveKey(primaryMaster, salt, info);
+
+        if (!string.IsNullOrWhiteSpace(cfg.PreviousCorrelationSecret))
+        {
+            _previousSigningKey = DeriveKey(cfg.PreviousCorrelationSecret.Trim(), salt, info);
+        }
     }
 
     public string Encode(TeamsConversationTarget target)
@@ -59,7 +64,7 @@ public sealed class RecipientIdCodec
         string encodedPayload = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(payload));
 
         Span<byte> fullMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        ComputePayloadMac(encodedPayload, fullMac);
+        ComputePayloadMac(_primarySigningKey, encodedPayload, fullMac);
         string encodedTag = Base64Url.EncodeToString(fullMac[..MacTagBytes]);
 
         return string.Concat(VersionPrefix, encodedPayload, SegmentSeparator, encodedTag);
@@ -105,10 +110,7 @@ public sealed class RecipientIdCodec
         }
 
         string encodedPayload = encodedPayloadSpan.ToString();
-        Span<byte> expectedFullMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        ComputePayloadMac(encodedPayload, expectedFullMac);
-
-        if (!CryptographicOperations.FixedTimeEquals(expectedFullMac[..MacTagBytes], providedTag))
+        if (!VerifyTag(encodedPayload, providedTag))
         {
             return false;
         }
@@ -144,10 +146,34 @@ public sealed class RecipientIdCodec
         return true;
     }
 
-    private void ComputePayloadMac(string encodedPayload, Span<byte> destination)
+    private bool VerifyTag(string encodedPayload, ReadOnlySpan<byte> providedTag)
+    {
+        Span<byte> expectedFullMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        ComputePayloadMac(_primarySigningKey, encodedPayload, expectedFullMac);
+        if (CryptographicOperations.FixedTimeEquals(expectedFullMac[..MacTagBytes], providedTag))
+        {
+            return true;
+        }
+
+        if (_previousSigningKey is null)
+        {
+            return false;
+        }
+
+        ComputePayloadMac(_previousSigningKey, encodedPayload, expectedFullMac);
+        return CryptographicOperations.FixedTimeEquals(expectedFullMac[..MacTagBytes], providedTag);
+    }
+
+    private static byte[] DeriveKey(string masterSecret, byte[] salt, byte[] info)
+    {
+        byte[] ikm = Encoding.UTF8.GetBytes(masterSecret);
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, outputLength: 32, salt, info);
+    }
+
+    private static void ComputePayloadMac(byte[] signingKey, string encodedPayload, Span<byte> destination)
     {
         byte[] payloadAscii = Encoding.ASCII.GetBytes(encodedPayload);
-        HMACSHA256.HashData(_signingKey, payloadAscii, destination);
+        HMACSHA256.HashData(signingKey, payloadAscii, destination);
     }
 
     private static string CompressServiceUrl(Uri serviceUrl)

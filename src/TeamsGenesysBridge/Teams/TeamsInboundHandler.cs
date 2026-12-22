@@ -18,12 +18,17 @@ public sealed class TeamsInboundHandler(
 {
     private readonly int _maxTextLength = options.Value.MaxMessageTextLength;
 
-    public async Task HandleMessageAsync(
+    public Task HandleMessageAsync(
         Context<MessageActivity> context,
         CancellationToken cancellationToken)
     {
-        MessageActivity activity = context.Activity;
+        return HandleActivityAsync(context.Activity, cancellationToken);
+    }
 
+    public async Task HandleActivityAsync(
+        MessageActivity activity,
+        CancellationToken cancellationToken)
+    {
         string? activityTenantId = activity.TenantId;
         string? conversationTenantId = activity.Conversation?.TenantId;
         if (!isolationGuard.IsInboundTenantAuthorized(activityTenantId, conversationTenantId))

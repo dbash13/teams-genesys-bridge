@@ -4,16 +4,21 @@ public sealed class BridgeOptions
 {
     public const string SectionName = "Bridge";
 
+    public static readonly string[] DefaultAllowedServiceUrlHosts =
+    [
+        "smba.trafficmanager.net",
+        ".botframework.com",
+        ".teams.microsoft.com"
+    ];
+
     public string AllowedTenantId { get; init; } = string.Empty;
 
     public string? CorrelationSecret { get; init; }
 
-    public string[] AllowedServiceUrlHosts { get; init; } =
-    [
-        ".botframework.com",
-        ".trafficmanager.net",
-        ".teams.microsoft.com"
-    ];
+    public string? PreviousCorrelationSecret { get; init; }
+
+    // Kept empty so configuration binding replaces defaults instead of merging array indices.
+    public string[] AllowedServiceUrlHosts { get; init; } = [];
 
     public int MaxRequestBodyBytes { get; init; } = 262_144;
 

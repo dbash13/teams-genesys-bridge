@@ -25,11 +25,13 @@ public sealed class BridgeOptionsValidator(
             failures.Add($"Bridge:CorrelationSecret must be at least {MinSecretLength} characters when provided.");
         }
 
-        if (options.AllowedServiceUrlHosts is null || options.AllowedServiceUrlHosts.Length == 0)
+        if (!string.IsNullOrEmpty(options.PreviousCorrelationSecret)
+            && options.PreviousCorrelationSecret.Trim().Length < MinSecretLength)
         {
-            failures.Add("Bridge:AllowedServiceUrlHosts must contain at least one allowed host or suffix.");
+            failures.Add($"Bridge:PreviousCorrelationSecret must be at least {MinSecretLength} characters when provided.");
         }
-        else
+
+        if (options.AllowedServiceUrlHosts is { Length: > 0 })
         {
             foreach (string hostEntry in options.AllowedServiceUrlHosts)
             {

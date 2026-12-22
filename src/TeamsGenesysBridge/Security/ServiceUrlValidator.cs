@@ -5,10 +5,19 @@ namespace TeamsGenesysBridge.Security;
 
 public sealed class ServiceUrlValidator(IOptions<BridgeOptions> options)
 {
-    private readonly string[] _allowedPatterns = options.Value.AllowedServiceUrlHosts
-        .Select(h => h.Trim())
-        .Where(h => h.Length > 0)
-        .ToArray();
+    private readonly string[] _allowedPatterns = ResolvePatterns(options.Value.AllowedServiceUrlHosts);
+
+    private static string[] ResolvePatterns(string[]? configuredHosts)
+    {
+        string[] source = configuredHosts is { Length: > 0 }
+            ? configuredHosts
+            : BridgeOptions.DefaultAllowedServiceUrlHosts;
+
+        return source
+            .Select(h => h.Trim())
+            .Where(h => h.Length > 0)
+            .ToArray();
+    }
 
     public bool IsAllowed(Uri? serviceUrl)
     {
