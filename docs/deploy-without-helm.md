@@ -47,12 +47,13 @@ kubectl -n bridge-acme create secret generic bridge-acme-genesys-secrets \
   --from-literal=correlation-secret="$CORRELATION_SECRET"
 ```
 
-### Step 2: Configure Workload Identity Federated Credential
+### Step 2: Configure Bot Authentication to Entra ID
 
-On the client's multi-tenant Bot App Registration in Entra ID, add a **Federated Identity Credential** trusting your AKS OIDC issuer URL with:
+Choose the authentication option that matches your cluster:
 
-- **Subject:** `system:serviceaccount:bridge-acme:teams-genesys-bridge`
-- **Audience:** `api://AzureADTokenExchange`
+- **AKS Workload Identity (default in the example manifest):** add a **Federated Identity Credential** on your UAMI or Single-Tenant Bot App Registration trusting your AKS OIDC issuer URL with subject `system:serviceaccount:bridge-acme:teams-genesys-bridge` and audience `api://AzureADTokenExchange`. Keep `AzureAd__ClientCredentials__0__SourceType=SignedAssertionFilePath`.
+- **Bare-metal / k3s production (RSA PEM or PFX certificate):** mount a Kubernetes `Secret` containing your RSA certificate read-only at `/run/secrets/bot-cert`, set `AzureAd__ClientCredentials__0__SourceType=Path` and `AzureAd__ClientCredentials__0__CertificateDiskPath=/run/secrets/bot-cert/bot-cert.pem` (and optionally `AzureAd__ClientCredentials__0__CertificatePassword` from a Secret if encrypted).
+- **k3s / quick testing (Client Secret):** add `bot-client-secret` to `bridge-acme-genesys-secrets`, set `AzureAd__ClientCredentials__0__SourceType=ClientSecret`, and inject `AzureAd__ClientCredentials__0__ClientSecret` via `secretKeyRef`.
 
 ### Step 3: Apply the Manifest
 

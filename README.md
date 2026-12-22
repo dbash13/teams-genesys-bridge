@@ -29,6 +29,7 @@ teams-genesys-bridge/
 │   ├── k8s/                         # Raw kubectl manifest example (without Helm)
 │   └── clients/                     # Non-secret per-client Helm values examples
 ├── docs/
+│   ├── deploy-helm.md               # Helm deployment guide (AKS Workload Identity, bare-metal cert, k3s secret)
 │   └── deploy-without-helm.md       # Step-by-step deployment without Helm (kubectl / Docker)
 ├── teams-app/
 │   └── template/                    # Parameterized Teams app manifest template
@@ -94,7 +95,9 @@ Pushing a SemVer tag (for example `v0.1.0`) triggers [.github/workflows/release.
 
 When exposing via **Cloudflare Tunnel**, route only `/api/messages` and `/api/genesys/webhook` (never `/health/*`) and bypass *Bot Fight Mode* / *Managed Challenge* for those two API paths in Cloudflare WAF.
 
-For deploying without Helm (plain `kubectl apply` on AKS or a standalone hardened Docker/Podman container), see [docs/deploy-without-helm.md](./docs/deploy-without-helm.md).
+For full Helm deployment guides covering **AKS Workload Identity**, **bare-metal / k3s certificate authentication**, and **k3s client-secret testing**, see [docs/deploy-helm.md](./docs/deploy-helm.md).
+
+For deploying without Helm (plain `kubectl apply` on AKS/k3s or a standalone hardened Docker/Podman container), see [docs/deploy-without-helm.md](./docs/deploy-without-helm.md).
 
 ## License
 
