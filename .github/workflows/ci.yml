@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: Build, Audit & Test (.NET 10)
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET from global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore dependencies
+        run: dotnet restore TeamsGenesysBridge.slnx
+
+      - name: Check for vulnerable packages (direct and transitive)
+        run: dotnet list TeamsGenesysBridge.slnx package --vulnerable --include-transitive
+
+      - name: Build and run tests (Release)
+        run: dotnet test --no-restore -c Release --solution TeamsGenesysBridge.slnx
+
+  helm:
+    name: Validate Helm Chart & Raw Manifests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart (Cloudflare default)
+        run: |
+          helm lint deploy/helm/teams-genesys-bridge \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci
+
+      - name: Render Helm chart (Cloudflare shared tunnel)
+        run: |
+          helm template bridge-ci deploy/helm/teams-genesys-bridge \
+            -n bridge-ci \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci > /dev/null
+
+      - name: Render Helm chart (Cloudflare dedicated connector)
+        run: |
+          helm template bridge-ci deploy/helm/teams-genesys-bridge \
+            -n bridge-ci \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci \
+            --set exposure.cloudflare.deployConnector=true \
+            --set exposure.cloudflare.tunnelTokenSecretName=cf-tunnel-token > /dev/null
+
+      - name: Render Helm chart (Kubernetes Ingress)
+        run: |
+          helm template bridge-ci deploy/helm/teams-genesys-bridge \
+            -n bridge-ci \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci \
+            --set exposure.mode=ingress \
+            --set exposure.ingress.tls.secretName=bridge-ci-tls > /dev/null

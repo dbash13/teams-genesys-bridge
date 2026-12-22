@@ -53,8 +53,8 @@ Never place secrets in `appsettings.json` or commit `.env` files. In AKS, config
 
 | Key | Description |
 |---|---|
-| `AzureAd__ClientId` | Multi-tenant Bot App Registration Client ID (GUID). |
-| `AzureAd__TenantId` | Home Entra ID Tenant ID owning the Bot App Registration. |
+| `AzureAd__ClientId` | Bot UAMI or Single-Tenant App Registration Client ID (GUID). |
+| `AzureAd__TenantId` | Home Entra ID Tenant ID owning the Bot UAMI or App Registration. |
 | `AzureAd__ClientCredentials__0__SourceType` | Set to `SignedAssertionFilePath` in AKS for Workload Identity. |
 | `Bridge__AllowedTenantId` | Client's Microsoft Teams Tenant ID (GUID). |
 | `Bridge__Genesys__ApiBaseUrl` | Regional Genesys API HTTPS URL (e.g. `https://api.mypurecloud.ie`). |
@@ -63,7 +63,8 @@ Never place secrets in `appsettings.json` or commit `.env` files. In AKS, config
 | `Bridge__Genesys__ClientId` | Genesys OAuth Client ID (from Key Vault Secret). |
 | `Bridge__Genesys__ClientSecret` | Genesys OAuth Client Secret (from Key Vault Secret). |
 | `Bridge__Genesys__WebhookSecret` | Outbound webhook HMAC secret, >= 16 chars (from Key Vault Secret). |
-| `Bridge__CorrelationSecret` | Optional dedicated correlation signing key (>= 16 chars); derived via HKDF from `WebhookSecret` when omitted. |
+| `Bridge__CorrelationSecret` | Recommended dedicated correlation signing key (>= 16 chars) to decouple rotation from `WebhookSecret`; derived via HKDF from `WebhookSecret` when omitted. |
+| `Bridge__PreviousCorrelationSecret` | Optional previous correlation key (>= 16 chars) accepted alongside `CorrelationSecret` during zero-downtime key rotation. |
 
 ## Container Publishing & AKS Deployment
 

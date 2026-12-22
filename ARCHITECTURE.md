@@ -19,7 +19,7 @@ flowchart LR
 
     subgraph Microsoft["Microsoft / Entra ID"]
         BF["Bot Framework / Teams Channel"]
-        EID["Entra ID (Multi-tenant App Registration per client)"]
+        EID["Entra ID (UAMI or Single-Tenant Bot Identity per client)"]
     end
 
     subgraph Edge["Public Edge (Configurable)"]
@@ -54,7 +54,7 @@ flowchart LR
 1. A user sends a message in Teams; Bot Framework calls `POST /api/messages` with a signed JWT.
 2. **Teams SDK for .NET** (`2.3.0`) validates the token signature, issuer, audience, and `serviceurl` claim.
 3. `TenantIsolationGuard` verifies that `activity.TenantId` and `activity.Conversation.TenantId` do not disagree and match the instance's configured `AllowedTenantId`.
-4. `ServiceUrlValidator` verifies that `ServiceUrl` is a strict `https://` endpoint under an allowlisted Microsoft domain (`.botframework.com`, `.trafficmanager.net`, `.teams.microsoft.com`), preventing SSRF and bot token exfiltration.
+4. `ServiceUrlValidator` verifies that `ServiceUrl` is a strict `https://` endpoint under an allowlisted Microsoft domain (`smba.trafficmanager.net`, `.botframework.com`, `.teams.microsoft.com`), preventing SSRF and bot token exfiltration.
 5. `RecipientIdCodec` builds a compact, authenticated correlation ID (`v1.<payloadBase64Url>.<hmac128Base64Url>`) signed with a per-client key derived via `HKDF-SHA256` bound to `(AllowedTenantId, IntegrationId)`.
 6. `GenesysClient` acquires an OAuth token (`client_credentials`, cached in memory with early-revocation `401` recovery and bounded transient retry on `429`/`502`/`503`/`504`) and posts the inbound message to Genesys REST API via the cluster's static NAT Gateway IP.
 
@@ -72,7 +72,7 @@ flowchart LR
 | **Runtime & Stack** | **.NET 10 LTS** (`net10.0`) | Non-LTS / STS runtimes | Long-term support, strong AKS performance, and native container publishing. |
 | **Containerization** | Native .NET SDK image (`dotnet publish /t:PublishContainer`, `aspnet:10.0-noble-chiseled`) | Manual `Dockerfile` | Lower maintenance, minimal attack surface, and non-root (`app`, UID `1654`) by default. |
 | **Microsoft Teams Side** | **Teams SDK for .NET** (`Microsoft.Teams.Apps` `2.3.0`) | Custom protocol (11 packages) and Microsoft 365 Agents SDK | Microsoft-maintained JWT validation without mandatory state storage or heavy Azure dependencies. |
-| **Bot Registration** | App Registration in our Entra ID (one per client, multi-tenant) | Registration in client tenant (kept as Plan B) | Client only uploads the Teams app `.zip`; we retain credential governance. |
+| **Bot Registration** | UAMI or Single-Tenant App Registration in our Entra ID (one per client) | Legacy multi-tenant Azure Bot (deprecated 2025-07-31); client-tenant registration kept as Plan B | Bot Framework mediates cross-tenant Teams delivery; client only uploads the `.zip` app package while we keep secretless AKS Workload Identity governance. |
 | **Genesys Cloud Side** | Direct REST API with `HttpClient` + thread-safe OAuth cache + transient retry | `PureCloudPlatform.Client.V2` | Avoids bloated SDK dependencies while handling `401` eviction and `429`/`5xx` retries cleanly. |
 | **Correlation** | HKDF/HMAC-signed stateless recipient ID | Database or distributed cache | Eliminates shared state, prevents tampering/SSRF, and blocks cross-client replay. |
 | **AKS Exposure** | Transport-agnostic HTTP `:8080`; Helm defaults to **Cloudflare Tunnel** (`cloudflare`) with switchable **Kubernetes Ingress** (`ingress`) | Coupling application code to a specific tunnel/proxy | Works seamlessly behind Cloudflare Tunnel (`ClusterIP` only) or standard TLS Ingress. |
@@ -101,8 +101,9 @@ The Helm chart (`deploy/helm/teams-genesys-bridge`) supports two exposure modes 
 
 | # | Validation | Goal | Plan B on Failure |
 |---|---|---|---|
-| 1 | Cross-tenant setup (round-trip) | Confirm inbound and outbound messaging with a multi-tenant bot registered in our Entra ID. | Register the bot as single-tenant in the client's Entra ID. |
+| 1 | Cross-tenant setup (round-trip) | Confirm inbound and outbound messaging with a UAMI or Single-Tenant bot registered in our Entra ID installed in the client tenant. | Register the bot as single-tenant in the client's Entra ID. |
 | 2 | Real inbound token inspection | Verify actual claims (`iss`, `aud`, `tenantId`) issued for the client tenant. | Adjust `TenantId` extraction in `TenantIsolationGuard` after SDK JWT validation. |
 | 3 | Genesys concurrency (2 users) | Rule out cross-user response leaks and check if the legacy endpoint is still alive. | Standardize exclusively on Open Messaging API. |
 | 4 | Signed recipient ID length in Genesys | Verify Genesys returns `v1.<payload>.<mac128>` (~105 chars) intact in `channel.to.id`. | Shorten conversation prefix table or evaluate minimal TTL cache only if Genesys truncates. |
-| 5 | Secretless auth from AKS | Confirm bot token acquisition via Workload Identity (`SignedAssertionFilePath`). | Key Vault certificate with CSI Driver and automated rotation. |
+| 5 | Secretless auth from AKS | Confirm bot token acquisition via Workload Identity (`SignedAssertionFilePath`) with UAMI or Single-Tenant FIC. | Key Vault certificate with CSI Driver and automated rotation. |
+| 6 | Real Genesys webhook `channel.id` | Confirm with a real Open Messaging outbound webhook that `channel.id` contains `IntegrationId`. | Update `GenesysWebhookEndpoint` integration check to read the confirmed field from the real payload. |

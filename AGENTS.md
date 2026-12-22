@@ -20,7 +20,7 @@ Stateless bridge service in **.NET** between **Microsoft Teams** and **Genesys C
 3. **Microsoft Teams and Entra ID**
    - Use **Teams SDK for .NET** (reviewed reference: `2.3.0`; confirm latest compatible stable version before pinning).
    - **Discarded:** custom protocol implementation (11 packages) and Microsoft 365 Agents SDK.
-   - Bot registration in our Entra ID (one per client, multi-tenant) so the client only uploads the `.zip` app package in Teams. Plan B if multi-tenant validation fails: register the bot in the client's tenant.
+   - Bot identity in our Entra ID (one per client), using **User-Assigned Managed Identity (UAMI)** or **Single-Tenant App Registration** (Microsoft deprecated new multi-tenant Azure Bot creation on 2025-07-31; Bot Framework Service still mediates cross-tenant Teams messaging so the client only uploads the `.zip` app package). Plan B if cross-tenant validation fails: register the bot in the client's tenant.
 
 4. **Genesys Cloud**
    - Direct **REST API integration using `HttpClient`** (`PureCloudPlatform.Client.V2` discarded).
@@ -45,4 +45,5 @@ Stateless bridge service in **.NET** between **Microsoft Teams** and **Genesys C
   2. Real inbound token inspection (`iss`, `aud`, `tenantId`).
   3. Concurrency test with two simultaneous users in Genesys and verification of whether the legacy endpoint is still active.
   4. Integrity of a long recipient ID returned by Genesys for stateless correlation.
-  5. Secretless authentication from AKS (Workload Identity).
+  5. Secretless authentication from AKS (Workload Identity with UAMI or Single-Tenant App Registration).
+  6. Real Genesys Open Messaging outbound webhook inspection to confirm `channel.id` carries the expected `IntegrationId`.
