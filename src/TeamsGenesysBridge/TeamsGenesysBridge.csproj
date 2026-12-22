@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <ContainerPort Include="8080" Type="tcp" />
+    <ContainerLabel Include="org.opencontainers.image.source" Value="https://github.com/dbash13/teams-genesys-bridge" />
+    <ContainerLabel Include="org.opencontainers.image.licenses" Value="PolyForm-Noncommercial-1.0.0" />
   </ItemGroup>
 
   <ItemGroup>

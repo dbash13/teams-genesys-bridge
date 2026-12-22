@@ -80,14 +80,17 @@ dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
   -p:ContainerImageTag=<semver>-<git-sha>
 ```
 
-Deploy an isolated release per client with Helm (defaults to `exposure.mode=cloudflare`; set `--set exposure.mode=ingress` for standard Kubernetes Ingress):
+Deploy an isolated release per client with Helm (from the published GHCR OCI chart or a local clone; defaults to `exposure.mode=cloudflare`, set `--set exposure.mode=ingress` for standard Kubernetes Ingress):
 
 ```bash
-helm upgrade --install bridge-<client> ./deploy/helm/teams-genesys-bridge \
+helm upgrade --install bridge-<client> oci://ghcr.io/dbash13/charts/teams-genesys-bridge \
+  --version <semver> \
   -n bridge-<client> --create-namespace \
   -f ./deploy/clients/<client>.values.yaml \
-  --set image.tag=<semver>-<git-sha>
+  --set image.tag=<semver>
 ```
+
+Pushing a SemVer tag (for example `v0.1.0`) triggers [.github/workflows/release.yml](./.github/workflows/release.yml) to verify all tests/audits and publish both the native .NET container image (`ghcr.io/dbash13/teams-genesys-bridge:<semver>`) and the OCI Helm chart (`oci://ghcr.io/dbash13/charts/teams-genesys-bridge`).
 
 When exposing via **Cloudflare Tunnel**, route only `/api/messages` and `/api/genesys/webhook` (never `/health/*`) and bypass *Bot Fight Mode* / *Managed Challenge* for those two API paths in Cloudflare WAF.
 

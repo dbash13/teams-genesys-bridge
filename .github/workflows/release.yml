@@ -1,0 +1,83 @@
+name: Release (Container & Helm OCI)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  release:
+    name: Build, Verify & Publish to GHCR
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Extract SemVer and lowercase owner
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag must follow SemVer (e.g. v0.1.0), got: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup .NET from global.json
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore, audit, and run full test suite
+        run: |
+          dotnet restore TeamsGenesysBridge.slnx
+          dotnet list TeamsGenesysBridge.slnx package --vulnerable --include-transitive
+          dotnet test --no-restore -c Release --solution TeamsGenesysBridge.slnx
+
+      - name: Publish native .NET container image to GHCR
+        env:
+          SDK_CONTAINER_REGISTRY_UNAME: ${{ github.actor }}
+          SDK_CONTAINER_REGISTRY_PWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
+            -c Release \
+            -r linux-x64 \
+            /t:PublishContainer \
+            -p:ContainerRegistry=ghcr.io \
+            -p:ContainerRepository="${{ steps.meta.outputs.owner }}/teams-genesys-bridge" \
+            -p:ContainerImageTags="${{ steps.meta.outputs.version }};sha-${{ steps.meta.outputs.short_sha }}"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v5
+
+      - name: Lint, package, and push Helm chart to GHCR (OCI)
+        env:
+          HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          helm lint deploy/helm/teams-genesys-bridge \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag="${{ steps.meta.outputs.version }}"
+
+          helm package deploy/helm/teams-genesys-bridge \
+            --version "${{ steps.meta.outputs.version }}" \
+            --app-version "${{ steps.meta.outputs.version }}" \
+            --destination ./dist
+
+          echo "${HELM_REGISTRY_PASSWORD}" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" \
+            --password-stdin
+
+          helm push "./dist/teams-genesys-bridge-${{ steps.meta.outputs.version }}.tgz" \
+            "oci://ghcr.io/${{ steps.meta.outputs.owner }}/charts"
