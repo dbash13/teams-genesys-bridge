@@ -1,0 +1,157 @@
+# Deploying Without Helm
+
+This guide covers how to publish the native container image and deploy `teams-genesys-bridge` without Helm, either directly to **AKS with `kubectl`** or as a **standalone container** (`docker` / `podman`) behind Cloudflare Tunnel or a reverse proxy.
+
+---
+
+## 1. Publish the Container Image (Native .NET 10 SDK)
+
+No `Dockerfile` is needed. Build and push an immutable Linux chiseled image directly to Azure Container Registry (or any OCI registry):
+
+```bash
+dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
+  -c Release \
+  -r linux-x64 \
+  /t:PublishContainer \
+  -p:ContainerRegistry=<your-acr>.azurecr.io \
+  -p:ContainerRepository=teams-genesys-bridge \
+  -p:ContainerImageTag=0.1.0-<git-sha>
+```
+
+To load the image into a local Docker/Podman daemon instead of pushing to a remote registry, omit `-p:ContainerRegistry` and specify `-p:ContainerImageTag=0.1.0-local`.
+
+---
+
+## 2. Deploy to AKS with Plain `kubectl` (No Helm)
+
+A complete, hardened per-client manifest is provided in [deploy/k8s/bridge-client.example.yaml](../deploy/k8s/bridge-client.example.yaml).
+
+### Step 1: Provision the Secret in the Client Namespace
+
+Never commit plaintext secrets to Git. Sync the secret from **Azure Key Vault** (via Secrets Store CSI Driver or External Secrets Operator) so a Kubernetes `Secret` named `bridge-<client>-genesys-secrets` exists in the client namespace with these keys:
+
+- `genesys-client-id`
+- `genesys-client-secret`
+- `genesys-webhook-secret` (minimum 16 characters)
+
+For an isolated test cluster where Key Vault CSI is not yet installed, create the secret imperatively from environment variables in memory (without saving to disk or shell history):
+
+```bash
+kubectl create namespace bridge-acme
+
+kubectl -n bridge-acme create secret generic bridge-acme-genesys-secrets \
+  --from-literal=genesys-client-id="$GENESYS_CLIENT_ID" \
+  --from-literal=genesys-client-secret="$GENESYS_CLIENT_SECRET" \
+  --from-literal=genesys-webhook-secret="$GENESYS_WEBHOOK_SECRET"
+```
+
+### Step 2: Configure Workload Identity Federated Credential
+
+On the client's multi-tenant Bot App Registration in Entra ID, add a **Federated Identity Credential** trusting your AKS OIDC issuer URL with:
+
+- **Subject:** `system:serviceaccount:bridge-acme:teams-genesys-bridge`
+- **Audience:** `api://AzureADTokenExchange`
+
+### Step 3: Apply the Manifest
+
+Copy [deploy/k8s/bridge-client.example.yaml](../deploy/k8s/bridge-client.example.yaml) to a client-specific file, replace the placeholder GUIDs (`AzureAd__ClientId`, `AzureAd__TenantId`, `Bridge__AllowedTenantId`, `Bridge__Genesys__IntegrationId`) and immutable image tag, and apply:
+
+```bash
+kubectl apply -f deploy/k8s/bridge-client.example.yaml
+kubectl -n bridge-acme rollout status deployment/teams-genesys-bridge
+```
+
+### Step 4: Expose Only the Two Public API Paths
+
+#### Option A: Cloudflare Tunnel (Default / ClusterIP Only)
+Point your `cloudflared` tunnel to the internal ClusterIP service `http://teams-genesys-bridge.bridge-acme.svc.cluster.local:8080` and enforce these rules:
+
+1. Route **only** `/api/messages` and `/api/genesys/webhook` (return `404` for everything else so `/health/live` and `/health/ready` stay internal).
+2. In Cloudflare WAF, skip *Bot Fight Mode* and *Managed Challenge* for `/api/messages` and `/api/genesys/webhook`.
+
+Example `cloudflared` ingress snippet:
+
+```yaml
+ingress:
+  - hostname: acme-bridge.example.com
+    path: ^/api/(messages|genesys/webhook)$
+    service: http://teams-genesys-bridge.bridge-acme.svc.cluster.local:8080
+  - hostname: acme-bridge.example.com
+    service: http_status:404
+  - service: http_status:404
+```
+
+#### Option B: Standard Kubernetes TLS Ingress
+If you prefer a standard Ingress controller instead of Cloudflare Tunnel, apply an `Ingress` exposing only exact API paths:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: teams-genesys-bridge
+  namespace: bridge-acme
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - acme-bridge.example.com
+      secretName: acme-bridge-tls
+  rules:
+    - host: acme-bridge.example.com
+      http:
+        paths:
+          - path: /api/messages
+            pathType: Exact
+            backend:
+              service:
+                name: teams-genesys-bridge
+                port:
+                  number: 8080
+          - path: /api/genesys/webhook
+            pathType: Exact
+            backend:
+              service:
+                name: teams-genesys-bridge
+                port:
+                  number: 8080
+```
+
+---
+
+## 3. Standalone Container (`docker` / `podman`) Without Kubernetes
+
+For single-VM deployments or early feasibility testing outside AKS (note: outside AKS Workload Identity, authenticate the bot using a mounted certificate or local secret via `AzureAd__ClientCredentials` in your untracked `.env` file):
+
+1. Create an untracked `.env` file (ignored by `.gitignore`) with `chmod 600 .env`:
+   ```ini
+   ASPNETCORE_ENVIRONMENT=Production
+   ASPNETCORE_HTTP_PORTS=8080
+   DOTNET_EnableDiagnostics=0
+   AzureAd__ClientId=00000000-0000-0000-0000-000000000001
+   AzureAd__TenantId=00000000-0000-0000-0000-000000000002
+   AzureAd__ClientCredentials__0__SourceType=ClientSecret
+   AzureAd__ClientCredentials__0__ClientSecret=<bot-secret-for-non-aks-only>
+   Bridge__AllowedTenantId=00000000-0000-0000-0000-000000000003
+   Bridge__Genesys__ApiBaseUrl=https://api.mypurecloud.ie
+   Bridge__Genesys__LoginBaseUrl=https://login.mypurecloud.ie
+   Bridge__Genesys__IntegrationId=00000000-0000-0000-0000-000000000004
+   Bridge__Genesys__ClientId=<genesys-oauth-client-id>
+   Bridge__Genesys__ClientSecret=<genesys-oauth-client-secret>
+   Bridge__Genesys__WebhookSecret=<min-16-char-hmac-secret>
+   ```
+
+2. Run the hardened container bound strictly to `127.0.0.1:8080`:
+   ```bash
+   docker run -d \
+     --name bridge-acme \
+     --restart unless-stopped \
+     --user 1654:1654 \
+     --read-only \
+     --cap-drop ALL \
+     --security-opt no-new-privileges \
+     --env-file .env \
+     -p 127.0.0.1:8080:8080 \
+     <your-acr>.azurecr.io/teams-genesys-bridge:0.1.0-<git-sha>
+   ```
+
+3. Expose `http://127.0.0.1:8080` through `cloudflared` (or a local TLS reverse proxy) routing only `/api/messages` and `/api/genesys/webhook`.
