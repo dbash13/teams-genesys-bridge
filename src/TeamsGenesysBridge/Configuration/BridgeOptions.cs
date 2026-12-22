@@ -1,0 +1,48 @@
+namespace TeamsGenesysBridge.Configuration;
+
+public sealed class BridgeOptions
+{
+    public const string SectionName = "Bridge";
+
+    public string AllowedTenantId { get; init; } = string.Empty;
+
+    public string? CorrelationSecret { get; init; }
+
+    public string[] AllowedServiceUrlHosts { get; init; } =
+    [
+        ".botframework.com",
+        ".trafficmanager.net",
+        ".teams.microsoft.com"
+    ];
+
+    public int MaxRequestBodyBytes { get; init; } = 262_144;
+
+    public int MaxMessageTextLength { get; init; } = 4_000;
+
+    public int ShutdownTimeoutSeconds { get; init; } = 25;
+
+    public bool TrustForwardedHeaders { get; init; }
+
+    public string[] KnownProxies { get; init; } = [];
+
+    public GenesysOptions Genesys { get; init; } = new();
+}
+
+public sealed class GenesysOptions
+{
+    public string ApiBaseUrl { get; init; } = string.Empty;
+
+    public string LoginBaseUrl { get; init; } = string.Empty;
+
+    public string IntegrationId { get; init; } = string.Empty;
+
+    public string ClientId { get; init; } = string.Empty;
+
+    public string ClientSecret { get; init; } = string.Empty;
+
+    public string WebhookSecret { get; init; } = string.Empty;
+
+    public int RequestTimeoutSeconds { get; init; } = 10;
+
+    public int MaxRetryAttempts { get; init; } = 2;
+}
