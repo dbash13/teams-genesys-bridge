@@ -54,7 +54,7 @@ spec:
       containers:
         - name: bridge
           # Always pin an immutable version/SHA tag or @sha256 digest (never :latest)
-          image: "myregistry.azurecr.io/teams-genesys-bridge:0.1.0-abc1234"
+          image: "ghcr.io/dbash13/teams-genesys-bridge:0.1.4"
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

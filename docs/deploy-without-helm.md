@@ -4,9 +4,15 @@ This guide covers how to publish the native container image and deploy `teams-ge
 
 ---
 
-## 1. Publish the Container Image (Native .NET 10 SDK)
+## 1. Use the Published Image (or Build Your Own)
 
-No `Dockerfile` is needed. Build and push an immutable Linux chiseled image directly to Azure Container Registry (or any OCI registry):
+Prebuilt immutable Linux chiseled images are published to GHCR on every release tag:
+
+```text
+ghcr.io/dbash13/teams-genesys-bridge:0.1.4
+```
+
+If you prefer to build and push to your own private registry (such as Azure Container Registry), no `Dockerfile` is needed:
 
 ```bash
 dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
@@ -69,7 +75,7 @@ kubectl -n bridge-acme rollout status deployment/teams-genesys-bridge
 #### Option A: Cloudflare Tunnel (Default / ClusterIP Only)
 Point your `cloudflared` tunnel to the internal ClusterIP service `http://teams-genesys-bridge.bridge-acme.svc.cluster.local:8080` and enforce these rules:
 
-1. Route **only** `/api/messages` and `/api/genesys/webhook` (return `404` for everything else so `/health/live` and `/health/ready` stay internal).
+1. Route **only** `/api/messages` and `/api/genesys/webhook` (return `404` for everything else so `/health/live`, `/health/ready`, and `/metrics` stay internal).
 2. In Cloudflare WAF, skip *Bot Fight Mode* and *Managed Challenge* for `/api/messages` and `/api/genesys/webhook`.
 
 Example `cloudflared` ingress snippet:
@@ -155,7 +161,7 @@ For single-VM deployments or early feasibility testing outside AKS (note: outsid
      --security-opt no-new-privileges \
      --env-file .env \
      -p 127.0.0.1:8080:8080 \
-     <your-acr>.azurecr.io/teams-genesys-bridge:0.1.0-<git-sha>
+     ghcr.io/dbash13/teams-genesys-bridge:0.1.4
    ```
 
 3. Expose `http://127.0.0.1:8080` through `cloudflared` (or a local TLS reverse proxy) routing only `/api/messages` and `/api/genesys/webhook`.
