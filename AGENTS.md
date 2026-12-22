@@ -39,7 +39,10 @@ Stateless bridge service in **.NET** between **Microsoft Teams** and **Genesys C
   - Code, identifiers, and code comments must be in **English**.
   - Write code comments **only** when the code is not self-explanatory (explain *why*, not *what*).
 - **KISS and YAGNI:** avoid unnecessary layers, abstractions, or dependencies.
-- **Git:** Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`), small focused commits.
+- **Git & Branching:**
+  - Two long-lived branches: `dev` (active development) and `main` (protected production branch).
+  - Never commit or push directly to `main`; commit work to `dev` (or feature branches merged into `dev`) and promote `dev` -> `main` via Pull Request gated by CI (`Build, Audit & Test (.NET 10)` and `Validate Helm Chart & Raw Manifests`).
+  - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`), small focused commits.
 - **Pending Feasibility Validations (before production code):**
   1. Cross-tenant setup (round-trip messaging between two tenants).
   2. Real inbound token inspection (`iss`, `aud`, `tenantId`).
