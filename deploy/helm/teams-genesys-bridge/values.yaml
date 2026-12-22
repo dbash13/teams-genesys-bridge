@@ -19,9 +19,22 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# Bot authentication mode toward Microsoft Entra ID:
+# - "workloadIdentity" (default, AKS): secretless OIDC federated token file (SignedAssertionFilePath)
+# - "certificate" (bare-metal / k3s production): RSA PEM or PFX mounted read-only from a Kubernetes Secret
+# - "clientSecret" (quick setup / k3s testing): client secret read from secrets.existingSecretName
+botAuth:
+  mode: "workloadIdentity"
+  certificate:
+    # Kubernetes Secret containing the RSA PEM or PFX certificate (required when botAuth.mode="certificate")
+    existingSecretName: ""
+    secretKey: "bot-cert.pem"
+    mountPath: "/run/secrets/bot-cert"
+    # Optional key inside secrets.existingSecretName if the certificate key is password-protected
+    passwordSecretKey: ""
+
 workloadIdentity:
-  # Secretless Entra ID authentication from AKS using Federated Identity Credentials.
-  # Supports both Azure Bot User-Assigned Managed Identity (UAMI) and Single-Tenant App Registration.
+  # Used when botAuth.mode="workloadIdentity" (kept enabled by default for AKS)
   enabled: true
   # UAMI ClientId or Single-Tenant Bot App Registration ClientId
   botClientId: ""
@@ -65,6 +78,8 @@ secrets:
     correlationSecret: ""
     # Optional previous correlation key accepted during zero-downtime key rotation windows.
     previousCorrelationSecret: ""
+    # Required only when botAuth.mode="clientSecret".
+    botClientSecret: "bot-client-secret"
 
 service:
   type: ClusterIP

@@ -1,4 +1,8 @@
-{{- $secretName := required "secrets.existingSecretName is required (use Key Vault CSI or External Secrets)" .Values.secrets.existingSecretName -}}
+{{- if not (has .Values.botAuth.mode (list "workloadIdentity" "certificate" "clientSecret")) -}}
+{{- fail (printf "botAuth.mode must be 'workloadIdentity', 'certificate', or 'clientSecret' (got %q)" .Values.botAuth.mode) -}}
+{{- end -}}
+{{- $useWorkloadIdentity := and (eq .Values.botAuth.mode "workloadIdentity") .Values.workloadIdentity.enabled -}}
+{{- $secretName := required "secrets.existingSecretName is required (use Key Vault CSI, External Secrets, or kubectl secret)" .Values.secrets.existingSecretName -}}
 {{- $botClientId := required "workloadIdentity.botClientId is required" .Values.workloadIdentity.botClientId -}}
 {{- $allowedTenantId := required "bridge.allowedTenantId is required" .Values.bridge.allowedTenantId -}}
 {{- $integrationId := required "bridge.genesys.integrationId is required" .Values.bridge.genesys.integrationId -}}
@@ -25,7 +29,7 @@ spec:
       labels:
         {{- include "teams-genesys-bridge.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: bridge
-        {{- if .Values.workloadIdentity.enabled }}
+        {{- if $useWorkloadIdentity }}
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
@@ -76,9 +80,29 @@ spec:
             - name: AzureAd__TenantId
               value: {{ .Values.workloadIdentity.botHomeTenantId | quote }}
             {{- end }}
-            {{- if .Values.workloadIdentity.enabled }}
+            {{- if $useWorkloadIdentity }}
             - name: AzureAd__ClientCredentials__0__SourceType
               value: "SignedAssertionFilePath"
+            {{- else if eq .Values.botAuth.mode "certificate" }}
+            - name: AzureAd__ClientCredentials__0__SourceType
+              value: "Path"
+            - name: AzureAd__ClientCredentials__0__CertificateDiskPath
+              value: {{ printf "%s/%s" (trimSuffix "/" .Values.botAuth.certificate.mountPath) .Values.botAuth.certificate.secretKey | quote }}
+            {{- if .Values.botAuth.certificate.passwordSecretKey }}
+            - name: AzureAd__ClientCredentials__0__CertificatePassword
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.botAuth.certificate.passwordSecretKey }}
+            {{- end }}
+            {{- else if eq .Values.botAuth.mode "clientSecret" }}
+            - name: AzureAd__ClientCredentials__0__SourceType
+              value: "ClientSecret"
+            - name: AzureAd__ClientCredentials__0__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ required "secrets.keys.botClientSecret is required when botAuth.mode='clientSecret'" .Values.secrets.keys.botClientSecret }}
             {{- end }}
             - name: Bridge__AllowedTenantId
               value: {{ $allowedTenantId | quote }}
@@ -175,6 +199,19 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          {{- if eq .Values.botAuth.mode "certificate" }}
+          volumeMounts:
+            - name: bot-certificate
+              mountPath: {{ .Values.botAuth.certificate.mountPath | quote }}
+              readOnly: true
+          {{- end }}
+      {{- if eq .Values.botAuth.mode "certificate" }}
+      volumes:
+        - name: bot-certificate
+          secret:
+            secretName: {{ required "botAuth.certificate.existingSecretName is required when botAuth.mode='certificate'" .Values.botAuth.certificate.existingSecretName | quote }}
+            defaultMode: 0440
+      {{- end }}
       {{- if .Values.topologySpreadConstraints.enabled }}
       topologySpreadConstraints:
         - maxSkew: {{ .Values.topologySpreadConstraints.maxSkew }}

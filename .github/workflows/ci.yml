@@ -75,3 +75,20 @@ jobs:
             --set image.tag=0.1.0-ci \
             --set exposure.mode=ingress \
             --set exposure.ingress.tls.secretName=bridge-ci-tls > /dev/null
+
+      - name: Render Helm chart (Bare-metal / k3s certificate auth)
+        run: |
+          helm template bridge-ci deploy/helm/teams-genesys-bridge \
+            -n bridge-ci \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci \
+            --set botAuth.mode=certificate \
+            --set botAuth.certificate.existingSecretName=bridge-ci-bot-cert > /dev/null
+
+      - name: Render Helm chart (k3s / test clientSecret auth)
+        run: |
+          helm template bridge-ci deploy/helm/teams-genesys-bridge \
+            -n bridge-ci \
+            -f deploy/clients/example-client.values.yaml \
+            --set image.tag=0.1.0-ci \
+            --set botAuth.mode=clientSecret > /dev/null
