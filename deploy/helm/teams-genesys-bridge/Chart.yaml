@@ -1,0 +1,6 @@
+apiVersion: v2
+name: teams-genesys-bridge
+description: Stateless per-client .NET 10 bridge between Microsoft Teams and Genesys Cloud on AKS
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

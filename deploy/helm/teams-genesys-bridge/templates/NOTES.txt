@@ -1,0 +1,18 @@
+teams-genesys-bridge deployed for release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Exposure mode: {{ .Values.exposure.mode }}
+Internal Service URL: http://{{ include "teams-genesys-bridge.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+
+{{- if eq .Values.exposure.mode "cloudflare" }}
+Cloudflare Tunnel configuration checklist:
+  1. Route ONLY these two public paths to http://{{ include "teams-genesys-bridge.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}:
+     - /api/messages
+     - /api/genesys/webhook
+  2. Do NOT expose /health/live or /health/ready on the public hostname.
+  3. In Cloudflare WAF, bypass Bot Fight Mode / Managed Challenge on /api/messages and /api/genesys/webhook so Microsoft Bot Framework and Genesys Cloud POSTs are not challenged.
+{{- else }}
+Kubernetes Ingress host: https://{{ .Values.exposure.hostname }}
+  Exposed paths:
+  - /api/messages
+  - /api/genesys/webhook
+{{- end }}

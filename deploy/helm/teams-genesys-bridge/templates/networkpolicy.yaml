@@ -1,0 +1,47 @@
+{{- if .Values.networkPolicy.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector (and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector) }}
+      from:
+        {{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector }}
+        - podSelector:
+            matchLabels:
+              {{- include "teams-genesys-bridge.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: cloudflared
+        {{- end }}
+        {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector }}
+        - {{- with .Values.networkPolicy.ingressNamespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.networkPolicy.ingressPodSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

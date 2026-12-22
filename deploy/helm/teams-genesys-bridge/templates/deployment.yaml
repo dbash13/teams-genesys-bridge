@@ -1,0 +1,148 @@
+{{- $secretName := required "secrets.existingSecretName is required (use Key Vault CSI or External Secrets)" .Values.secrets.existingSecretName -}}
+{{- $botClientId := required "workloadIdentity.botClientId is required" .Values.workloadIdentity.botClientId -}}
+{{- $allowedTenantId := required "bridge.allowedTenantId is required" .Values.bridge.allowedTenantId -}}
+{{- $integrationId := required "bridge.genesys.integrationId is required" .Values.bridge.genesys.integrationId -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "teams-genesys-bridge.selectorLabels" . | nindent 8 }}
+        {{- if .Values.workloadIdentity.enabled }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "teams-genesys-bridge.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bridge
+          image: {{ include "teams-genesys-bridge.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: DOTNET_EnableDiagnostics
+              value: "0"
+            - name: AzureAd__ClientId
+              value: {{ $botClientId | quote }}
+            {{- if .Values.workloadIdentity.botHomeTenantId }}
+            - name: AzureAd__TenantId
+              value: {{ .Values.workloadIdentity.botHomeTenantId | quote }}
+            {{- end }}
+            {{- if .Values.workloadIdentity.enabled }}
+            - name: AzureAd__ClientCredentials__0__SourceType
+              value: "SignedAssertionFilePath"
+            {{- end }}
+            - name: Bridge__AllowedTenantId
+              value: {{ $allowedTenantId | quote }}
+            - name: Bridge__MaxRequestBodyBytes
+              value: {{ .Values.bridge.maxRequestBodyBytes | quote }}
+            - name: Bridge__MaxMessageTextLength
+              value: {{ .Values.bridge.maxMessageTextLength | quote }}
+            - name: Bridge__ShutdownTimeoutSeconds
+              value: {{ .Values.bridge.shutdownTimeoutSeconds | quote }}
+            - name: Bridge__TrustForwardedHeaders
+              value: {{ .Values.bridge.trustForwardedHeaders | quote }}
+            {{- range $idx, $host := .Values.bridge.allowedServiceUrlHosts }}
+            - name: {{ printf "Bridge__AllowedServiceUrlHosts__%d" $idx }}
+              value: {{ $host | quote }}
+            {{- end }}
+            {{- range $idx, $proxy := .Values.bridge.knownProxies }}
+            - name: {{ printf "Bridge__KnownProxies__%d" $idx }}
+              value: {{ $proxy | quote }}
+            {{- end }}
+            - name: Bridge__Genesys__ApiBaseUrl
+              value: {{ .Values.bridge.genesys.apiBaseUrl | quote }}
+            - name: Bridge__Genesys__LoginBaseUrl
+              value: {{ .Values.bridge.genesys.loginBaseUrl | quote }}
+            - name: Bridge__Genesys__IntegrationId
+              value: {{ $integrationId | quote }}
+            - name: Bridge__Genesys__RequestTimeoutSeconds
+              value: {{ .Values.bridge.genesys.requestTimeoutSeconds | quote }}
+            - name: Bridge__Genesys__MaxRetryAttempts
+              value: {{ .Values.bridge.genesys.maxRetryAttempts | quote }}
+            - name: Bridge__Genesys__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.secrets.keys.genesysClientId }}
+            - name: Bridge__Genesys__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.secrets.keys.genesysClientSecret }}
+            - name: Bridge__Genesys__WebhookSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.secrets.keys.genesysWebhookSecret }}
+            {{- if .Values.secrets.keys.correlationSecret }}
+            - name: Bridge__CorrelationSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.secrets.keys.correlationSecret }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

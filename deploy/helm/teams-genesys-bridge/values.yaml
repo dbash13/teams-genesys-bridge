@@ -1,0 +1,111 @@
+nameOverride: ""
+fullnameOverride: ""
+
+replicaCount: 2
+
+image:
+  registry: "example.azurecr.io"
+  repository: "teams-genesys-bridge"
+  # Required per release: immutable tag (e.g. "0.1.0-abc1234"). "latest" is rejected.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+workloadIdentity:
+  # Secretless Entra ID authentication from AKS using Federated Identity Credentials
+  enabled: true
+  # Bot App Registration ClientId (multi-tenant in our Entra ID)
+  botClientId: ""
+  # Our Entra ID TenantId owning the Bot App Registration
+  botHomeTenantId: ""
+
+bridge:
+  # Client's Microsoft Teams Entra ID TenantId (strict isolation boundary)
+  allowedTenantId: ""
+  maxRequestBodyBytes: 262144
+  maxMessageTextLength: 4000
+  shutdownTimeoutSeconds: 25
+  trustForwardedHeaders: false
+  knownProxies: []
+  allowedServiceUrlHosts:
+    - ".botframework.com"
+    - ".trafficmanager.net"
+    - ".teams.microsoft.com"
+  genesys:
+    apiBaseUrl: "https://api.mypurecloud.ie"
+    loginBaseUrl: "https://login.mypurecloud.ie"
+    integrationId: ""
+    requestTimeoutSeconds: 10
+    maxRetryAttempts: 2
+
+secrets:
+  # Kubernetes Secret pre-populated by Azure Key Vault CSI Driver or External Secrets Operator.
+  # Never commit plaintext secrets into values files.
+  existingSecretName: ""
+  keys:
+    genesysClientId: "genesys-client-id"
+    genesysClientSecret: "genesys-client-secret"
+    genesysWebhookSecret: "genesys-webhook-secret"
+    # Optional dedicated correlation signing key; leave empty to derive via HKDF from webhook secret.
+    correlationSecret: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# Exposure strategy:
+# - "cloudflare" (default): internal ClusterIP service exposed through Cloudflare Tunnel
+#   (either a shared cluster-level cloudflared or an optional per-release cloudflared connector).
+# - "ingress": standard Kubernetes TLS Ingress resource exposing only /api/messages and /api/genesys/webhook.
+exposure:
+  mode: "cloudflare"
+  hostname: ""
+
+  cloudflare:
+    # Set true to deploy a dedicated cloudflared connector Deployment for this client release.
+    # Leave false when routing from a cluster-level / Zero Trust remotely-managed cloudflared.
+    deployConnector: false
+    replicas: 2
+    image:
+      repository: "cloudflare/cloudflared"
+      tag: "2026.5.0"
+      pullPolicy: IfNotPresent
+    # Kubernetes Secret holding the Cloudflare Tunnel token when deployConnector=true
+    tunnelTokenSecretName: ""
+    tunnelTokenSecretKey: "tunnel-token"
+
+  ingress:
+    className: "nginx"
+    annotations: {}
+    tls:
+      enabled: true
+      secretName: ""
+
+networkPolicy:
+  enabled: true
+  # Namespace/pod labels allowed to reach port 8080 (e.g. cloudflared or ingress-nginx namespace)
+  ingressNamespaceSelector: {}
+  ingressPodSelector: {}
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+terminationGracePeriodSeconds: 30
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

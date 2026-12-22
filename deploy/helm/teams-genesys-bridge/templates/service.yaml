@@ -1,0 +1,18 @@
+{{- if not (has .Values.exposure.mode (list "cloudflare" "ingress")) -}}
+{{- fail (printf "exposure.mode must be 'cloudflare' or 'ingress' (got %q)" .Values.exposure.mode) -}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "teams-genesys-bridge.selectorLabels" . | nindent 4 }}

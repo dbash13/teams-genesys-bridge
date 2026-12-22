@@ -1,0 +1,75 @@
+{{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector -}}
+{{- $tokenSecret := required "exposure.cloudflare.tunnelTokenSecretName is required when exposure.cloudflare.deployConnector=true" .Values.exposure.cloudflare.tunnelTokenSecretName -}}
+{{- $cfTag := required "exposure.cloudflare.image.tag is required" .Values.exposure.cloudflare.image.tag -}}
+{{- if eq (lower $cfTag) "latest" -}}
+{{- fail "exposure.cloudflare.image.tag must not be 'latest'" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}-cloudflared
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cloudflared
+spec:
+  replicas: {{ .Values.exposure.cloudflare.replicas }}
+  selector:
+    matchLabels:
+      {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: cloudflared
+  template:
+    metadata:
+      labels:
+        {{- include "teams-genesys-bridge.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: cloudflared
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: {{ printf "%s:%s" .Values.exposure.cloudflare.image.repository $cfTag | quote }}
+          imagePullPolicy: {{ .Values.exposure.cloudflare.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          args:
+            - tunnel
+            - --no-autoupdate
+            - --metrics
+            - 0.0.0.0:2000
+            - run
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tokenSecret }}
+                  key: {{ .Values.exposure.cloudflare.tunnelTokenSecretKey }}
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+{{- end }}

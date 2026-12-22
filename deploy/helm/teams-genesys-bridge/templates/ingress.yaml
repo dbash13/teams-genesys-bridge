@@ -1,0 +1,41 @@
+{{- if eq .Values.exposure.mode "ingress" -}}
+{{- $host := required "exposure.hostname is required when exposure.mode is 'ingress'" .Values.exposure.hostname -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+  {{- with .Values.exposure.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.exposure.ingress.className }}
+  ingressClassName: {{ .Values.exposure.ingress.className | quote }}
+  {{- end }}
+  {{- if .Values.exposure.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ required "exposure.ingress.tls.secretName is required when TLS is enabled" .Values.exposure.ingress.tls.secretName | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /api/messages
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "teams-genesys-bridge.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+          - path: /api/genesys/webhook
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "teams-genesys-bridge.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

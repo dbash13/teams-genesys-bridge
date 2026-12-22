@@ -1,0 +1,33 @@
+# Example per-client Helm values (non-secret settings only).
+# Deploy one isolated release per client:
+#   helm upgrade --install bridge-acme ./deploy/helm/teams-genesys-bridge \
+#     -n bridge-acme --create-namespace \
+#     -f ./deploy/clients/example-client.values.yaml \
+#     --set image.tag=0.1.0-abc1234
+
+image:
+  registry: "myregistry.azurecr.io"
+  repository: "teams-genesys-bridge"
+
+workloadIdentity:
+  enabled: true
+  botClientId: "00000000-0000-0000-0000-000000000001"
+  botHomeTenantId: "00000000-0000-0000-0000-000000000002"
+
+bridge:
+  allowedTenantId: "00000000-0000-0000-0000-000000000003"
+  genesys:
+    apiBaseUrl: "https://api.mypurecloud.ie"
+    loginBaseUrl: "https://login.mypurecloud.ie"
+    integrationId: "00000000-0000-0000-0000-000000000004"
+
+secrets:
+  existingSecretName: "bridge-acme-genesys-secrets"
+
+# Default exposure is "cloudflare" (Cloudflare Tunnel -> ClusterIP Service).
+# Switch exposure.mode to "ingress" to provision a standard Kubernetes TLS Ingress instead.
+exposure:
+  mode: "cloudflare"
+  hostname: "acme-bridge.example.com"
+  cloudflare:
+    deployConnector: false
