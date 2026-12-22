@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Teams.Apps;
 using TeamsGenesysBridge.Configuration;
 using TeamsGenesysBridge.Correlation;
+using TeamsGenesysBridge.Diagnostics;
 using TeamsGenesysBridge.Genesys;
 using TeamsGenesysBridge.Security;
 using TeamsGenesysBridge.Teams;
@@ -101,7 +102,7 @@ builder.Services.AddSingleton<TeamsInboundHandler>();
 builder.Services
     .AddHealthChecks()
     .AddCheck("live", () => HealthCheckResult.Healthy(), tags: ["live"])
-    .AddCheck("ready", () => HealthCheckResult.Healthy(), tags: ["ready"]);
+    .AddCheck<BridgeReadinessHealthCheck>("ready", tags: ["ready"]);
 
 WebApplication app = builder.Build();
 
