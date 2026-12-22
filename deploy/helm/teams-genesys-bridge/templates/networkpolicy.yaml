@@ -18,7 +18,7 @@ spec:
     - ports:
         - protocol: TCP
           port: 8080
-      {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector (and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector) }}
+      {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector .Values.networkPolicy.metricsNamespaceSelector .Values.networkPolicy.metricsPodSelector (and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector) }}
       from:
         {{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector }}
         - podSelector:
@@ -32,6 +32,16 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- with .Values.networkPolicy.ingressPodSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- end }}
+        {{- if or .Values.networkPolicy.metricsNamespaceSelector .Values.networkPolicy.metricsPodSelector }}
+        - {{- with .Values.networkPolicy.metricsNamespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.networkPolicy.metricsPodSelector }}
           podSelector:
             {{- toYaml . | nindent 12 }}
           {{- end }}

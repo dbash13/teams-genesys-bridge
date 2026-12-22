@@ -100,7 +100,9 @@ exposure:
     replicas: 2
     image:
       repository: "cloudflare/cloudflared"
-      tag: "2026.5.0"
+      # Configurable immutable tag (or pin digest below) so you can upgrade immediately on CVEs
+      tag: "2026.12.2"
+      digest: ""
       pullPolicy: IfNotPresent
     # Kubernetes Secret holding the Cloudflare Tunnel token when deployConnector=true
     tunnelTokenSecretName: ""
@@ -118,6 +120,9 @@ networkPolicy:
   # Namespace/pod labels allowed to reach port 8080 (e.g. cloudflared or ingress-nginx namespace)
   ingressNamespaceSelector: {}
   ingressPodSelector: {}
+  # Optional namespace/pod labels for Prometheus scraping /metrics on port 8080
+  metricsNamespaceSelector: {}
+  metricsPodSelector: {}
 
 podDisruptionBudget:
   enabled: true
