@@ -4,3 +4,9 @@ description: Stateless per-client .NET 10 bridge between Microsoft Teams and Gen
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
+home: https://github.com/dbash13/teams-genesys-bridge
+sources:
+  - https://github.com/dbash13/teams-genesys-bridge
+annotations:
+  org.opencontainers.image.source: https://github.com/dbash13/teams-genesys-bridge
+  org.opencontainers.image.licenses: PolyForm-Noncommercial-1.0.0
