@@ -51,16 +51,16 @@ ServiceAccount name.
 {{- end }}
 
 {{/*
-Validate immutable image tag.
+Validate immutable image reference (either digest or non-latest tag).
 */}}
 {{- define "teams-genesys-bridge.image" -}}
-{{- $tag := required "image.tag is required and must be an immutable version/SHA tag" .Values.image.tag -}}
-{{- if eq (lower $tag) "latest" -}}
-{{- fail "image.tag must not be 'latest'; use an immutable semantic version + commit SHA or digest" -}}
-{{- end -}}
 {{- if .Values.image.digest -}}
 {{- printf "%s/%s@%s" .Values.image.registry .Values.image.repository .Values.image.digest -}}
 {{- else -}}
+{{- $tag := required "image.tag (or image.digest) is required and must be immutable" .Values.image.tag -}}
+{{- if eq (lower $tag) "latest" -}}
+{{- fail "image.tag must not be 'latest'; use an immutable semantic version + commit SHA or digest" -}}
+{{- end -}}
 {{- printf "%s/%s:%s" .Values.image.registry .Values.image.repository $tag -}}
 {{- end -}}
 {{- end }}

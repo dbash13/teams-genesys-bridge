@@ -1,8 +1,14 @@
 {{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector -}}
 {{- $tokenSecret := required "exposure.cloudflare.tunnelTokenSecretName is required when exposure.cloudflare.deployConnector=true" .Values.exposure.cloudflare.tunnelTokenSecretName -}}
-{{- $cfTag := required "exposure.cloudflare.image.tag is required" .Values.exposure.cloudflare.image.tag -}}
+{{- $cfImage := "" -}}
+{{- if .Values.exposure.cloudflare.image.digest -}}
+{{- $cfImage = printf "%s@%s" .Values.exposure.cloudflare.image.repository .Values.exposure.cloudflare.image.digest -}}
+{{- else -}}
+{{- $cfTag := required "exposure.cloudflare.image.tag (or digest) is required" .Values.exposure.cloudflare.image.tag -}}
 {{- if eq (lower $cfTag) "latest" -}}
 {{- fail "exposure.cloudflare.image.tag must not be 'latest'" -}}
+{{- end -}}
+{{- $cfImage = printf "%s:%s" .Values.exposure.cloudflare.image.repository $cfTag -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -24,6 +30,10 @@ spec:
         app.kubernetes.io/component: cloudflared
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -33,7 +43,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: cloudflared
-          image: {{ printf "%s:%s" .Values.exposure.cloudflare.image.repository $cfTag | quote }}
+          image: {{ $cfImage | quote }}
           imagePullPolicy: {{ .Values.exposure.cloudflare.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
