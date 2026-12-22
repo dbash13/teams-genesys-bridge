@@ -103,6 +103,53 @@ public sealed class GenesysInboundFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task TeamsInboundHandler_IgnoresSyntheticTextHtmlAttachmentFromTeams()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-123",
+            "https://smba.trafficmanager.net/emea/",
+            text: "Formatted message",
+            attachmentContentType: "text/html");
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Single(recordingGenesys.Sent);
+        Assert.Equal("Formatted message", recordingGenesys.Sent[0].Text);
+        Assert.Empty(replies);
+    }
+
+    [Fact]
+    public async Task TeamsInboundHandler_ForwardsTextAndNotifiesUserWhenImageAttachmentIsIncluded()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-123",
+            "https://smba.trafficmanager.net/emea/",
+            text: "See attached screenshot",
+            attachmentContentType: "image/png");
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Single(recordingGenesys.Sent);
+        Assert.Equal("See attached screenshot", recordingGenesys.Sent[0].Text);
+        Assert.Single(replies);
+        Assert.Contains("attachments are not currently supported", replies[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task TeamsInboundHandler_NotifiesUserWhenAttachmentHasNoText()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
@@ -116,7 +163,7 @@ public sealed class GenesysInboundFlowTests : IDisposable
             "conv-123",
             "https://smba.trafficmanager.net/emea/",
             text: string.Empty,
-            includeAttachment: true);
+            attachmentContentType: "image/png");
 
         await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
 
@@ -244,9 +291,9 @@ public sealed class GenesysInboundFlowTests : IDisposable
         string conversationId,
         string serviceUrl,
         string text,
-        bool includeAttachment = false)
+        string? attachmentContentType = null)
     {
-        object payload = includeAttachment
+        object payload = attachmentContentType is not null
             ? new
             {
                 type = "message",
@@ -256,7 +303,7 @@ public sealed class GenesysInboundFlowTests : IDisposable
                 from = new { id = "user-1", name = "Alice" },
                 conversation = new { id = conversationId, tenantId = conversationTenantId },
                 channelData = new { tenant = new { id = tenantId } },
-                attachments = new[] { new { contentType = "image/png", name = "screenshot.png" } }
+                attachments = new[] { new { contentType = attachmentContentType, name = "file" } }
             }
             : new
             {

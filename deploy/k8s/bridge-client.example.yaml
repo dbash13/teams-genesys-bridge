@@ -32,6 +32,10 @@ spec:
       app.kubernetes.io/instance: bridge-acme
   template:
     metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
       labels:
         app.kubernetes.io/name: teams-genesys-bridge
         app.kubernetes.io/instance: bridge-acme

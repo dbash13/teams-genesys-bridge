@@ -50,14 +50,14 @@ jobs:
         env:
           SDK_CONTAINER_REGISTRY_UNAME: ${{ github.actor }}
           SDK_CONTAINER_REGISTRY_PWORD: ${{ secrets.GITHUB_TOKEN }}
+          ContainerImageTags: "${{ steps.meta.outputs.version }};sha-${{ steps.meta.outputs.short_sha }}"
         run: |
           dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
             -c Release \
             -r linux-x64 \
             /t:PublishContainer \
             -p:ContainerRegistry=ghcr.io \
-            -p:ContainerRepository="${{ steps.meta.outputs.owner }}/teams-genesys-bridge" \
-            -p:ContainerImageTags="${{ steps.meta.outputs.version }}%3Bsha-${{ steps.meta.outputs.short_sha }}"
+            -p:ContainerRepository="${{ steps.meta.outputs.owner }}/teams-genesys-bridge"
 
       - name: Setup Helm
         uses: azure/setup-helm@v5

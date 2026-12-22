@@ -48,6 +48,25 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
         Assert.True(response.Headers.CacheControl?.NoStore);
     }
 
+    [Fact]
+    public async Task MetricsEndpoint_ExposesPrometheusBridgeCounters()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        using var invalidRequest = new HttpRequestMessage(HttpMethod.Post, "/api/genesys/webhook")
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "text/plain")
+        };
+        using HttpResponseMessage _ = await client.SendAsync(invalidRequest, ct);
+
+        using HttpResponseMessage metricsResponse = await client.GetAsync("/metrics", ct);
+        string body = await metricsResponse.Content.ReadAsStringAsync(ct);
+
+        Assert.Equal(HttpStatusCode.OK, metricsResponse.StatusCode);
+        Assert.Contains("bridge_outbound_rejected", body, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("not-a-valid-jwt")]
