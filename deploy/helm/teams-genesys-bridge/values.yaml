@@ -11,6 +11,9 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
+# Required only when pulling from a private registry without AKS-ACR attach
+imagePullSecrets: []
+
 serviceAccount:
   create: true
   name: ""
@@ -37,6 +40,12 @@ bridge:
     - "smba.trafficmanager.net"
     - ".botframework.com"
     - ".teams.microsoft.com"
+  # Optional localized user-facing fallback notices in Teams (leave empty to use built-in English defaults)
+  messages:
+    unsupportedAttachmentReply: ""
+    unsupportedAttachmentWithTextNotice: ""
+    genesysDeliveryFailedReply: ""
+    messageTooLongNotice: ""
   genesys:
     apiBaseUrl: "https://api.mypurecloud.ie"
     loginBaseUrl: "https://login.mypurecloud.ie"
@@ -99,7 +108,13 @@ podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
+metrics:
+  prometheus:
+    # Adds prometheus.io/* pod annotations for AKS Prometheus scraping on internal /metrics (never expose publicly)
+    scrape: true
+
 terminationGracePeriodSeconds: 30
+# Native Kubernetes preStop sleep requires Kubernetes 1.30+ (GA; beta in 1.29). Set to 0 on older clusters.
 preStopSleepSeconds: 5
 
 topologySpreadConstraints:

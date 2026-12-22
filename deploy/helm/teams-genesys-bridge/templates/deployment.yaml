@@ -16,6 +16,12 @@ spec:
       app.kubernetes.io/component: bridge
   template:
     metadata:
+      {{- if .Values.metrics.prometheus.scrape }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+      {{- end }}
       labels:
         {{- include "teams-genesys-bridge.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: bridge
@@ -25,6 +31,10 @@ spec:
     spec:
       serviceAccountName: {{ include "teams-genesys-bridge.serviceAccountName" . }}
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
@@ -87,6 +97,22 @@ spec:
             {{- range $idx, $proxy := .Values.bridge.knownProxies }}
             - name: {{ printf "Bridge__KnownProxies__%d" $idx }}
               value: {{ $proxy | quote }}
+            {{- end }}
+            {{- if .Values.bridge.messages.unsupportedAttachmentReply }}
+            - name: Bridge__UnsupportedAttachmentReply
+              value: {{ .Values.bridge.messages.unsupportedAttachmentReply | quote }}
+            {{- end }}
+            {{- if .Values.bridge.messages.unsupportedAttachmentWithTextNotice }}
+            - name: Bridge__UnsupportedAttachmentWithTextNotice
+              value: {{ .Values.bridge.messages.unsupportedAttachmentWithTextNotice | quote }}
+            {{- end }}
+            {{- if .Values.bridge.messages.genesysDeliveryFailedReply }}
+            - name: Bridge__GenesysDeliveryFailedReply
+              value: {{ .Values.bridge.messages.genesysDeliveryFailedReply | quote }}
+            {{- end }}
+            {{- if .Values.bridge.messages.messageTooLongNotice }}
+            - name: Bridge__MessageTooLongNotice
+              value: {{ .Values.bridge.messages.messageTooLongNotice | quote }}
             {{- end }}
             - name: Bridge__Genesys__ApiBaseUrl
               value: {{ .Values.bridge.genesys.apiBaseUrl | quote }}

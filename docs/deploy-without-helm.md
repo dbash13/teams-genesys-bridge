@@ -33,6 +33,7 @@ Never commit plaintext secrets to Git. Sync the secret from **Azure Key Vault** 
 - `genesys-client-id`
 - `genesys-client-secret`
 - `genesys-webhook-secret` (minimum 16 characters)
+- `correlation-secret` (minimum 16 characters, recommended to decouple correlation signing from `genesys-webhook-secret`)
 
 For an isolated test cluster where Key Vault CSI is not yet installed, create the secret imperatively from environment variables in memory (without saving to disk or shell history):
 
@@ -42,7 +43,8 @@ kubectl create namespace bridge-acme
 kubectl -n bridge-acme create secret generic bridge-acme-genesys-secrets \
   --from-literal=genesys-client-id="$GENESYS_CLIENT_ID" \
   --from-literal=genesys-client-secret="$GENESYS_CLIENT_SECRET" \
-  --from-literal=genesys-webhook-secret="$GENESYS_WEBHOOK_SECRET"
+  --from-literal=genesys-webhook-secret="$GENESYS_WEBHOOK_SECRET" \
+  --from-literal=correlation-secret="$CORRELATION_SECRET"
 ```
 
 ### Step 2: Configure Workload Identity Federated Credential
@@ -54,7 +56,7 @@ On the client's multi-tenant Bot App Registration in Entra ID, add a **Federated
 
 ### Step 3: Apply the Manifest
 
-Copy [deploy/k8s/bridge-client.example.yaml](../deploy/k8s/bridge-client.example.yaml) to a client-specific file, replace the placeholder GUIDs (`AzureAd__ClientId`, `AzureAd__TenantId`, `Bridge__AllowedTenantId`, `Bridge__Genesys__IntegrationId`) and immutable image tag, and apply:
+Copy [deploy/k8s/bridge-client.example.yaml](../deploy/k8s/bridge-client.example.yaml) to a client-specific file, replace the placeholder GUIDs (`AzureAd__ClientId`, `AzureAd__TenantId`, `Bridge__AllowedTenantId`, `Bridge__Genesys__IntegrationId`) and immutable image tag, and apply (note: native `lifecycle.preStop.sleep` requires **Kubernetes 1.30+**, remove the `lifecycle` block on older clusters):
 
 ```bash
 kubectl apply -f deploy/k8s/bridge-client.example.yaml
@@ -138,6 +140,7 @@ For single-VM deployments or early feasibility testing outside AKS (note: outsid
    Bridge__Genesys__ClientId=<genesys-oauth-client-id>
    Bridge__Genesys__ClientSecret=<genesys-oauth-client-secret>
    Bridge__Genesys__WebhookSecret=<min-16-char-hmac-secret>
+   Bridge__CorrelationSecret=<min-16-char-correlation-secret>
    ```
 
 2. Run the hardened container bound strictly to `127.0.0.1:8080`:
