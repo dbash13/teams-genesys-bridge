@@ -63,8 +63,8 @@ Never place secrets in `appsettings.json` or commit `.env` files. In AKS, config
 | `Bridge__Genesys__ClientId` | Genesys OAuth Client ID (from Key Vault Secret). |
 | `Bridge__Genesys__ClientSecret` | Genesys OAuth Client Secret (from Key Vault Secret). |
 | `Bridge__Genesys__WebhookSecret` | Outbound webhook HMAC secret, >= 16 chars (from Key Vault Secret). |
-| `Bridge__CorrelationSecret` | Recommended dedicated correlation signing key (>= 16 chars) to decouple rotation from `WebhookSecret`; derived via HKDF from `WebhookSecret` when omitted. |
-| `Bridge__PreviousCorrelationSecret` | Optional previous correlation key (>= 16 chars) accepted alongside `CorrelationSecret` during zero-downtime key rotation. |
+| `Bridge__CorrelationSecret` | Recommended dedicated correlation signing key (>= 16 chars) to decouple rotation from `WebhookSecret`; derived via HKDF from `WebhookSecret` when omitted. Rotate during a low-traffic window because changing it updates `channel.from.id` for new inbound messages. |
+| `Bridge__PreviousCorrelationSecret` | Optional previous correlation key (>= 16 chars) accepted alongside `CorrelationSecret` to deliver in-flight replies during key rotation. |
 
 ## Container Publishing & AKS Deployment
 

@@ -4,7 +4,7 @@ Architectural reference for the stateless bridge service between **Microsoft Tea
 
 ## 1. Overview and Principles
 
-- **Stateless:** no database or distributed cache. All information required to route replies back to Teams is carried in a cryptographically authenticated recipient correlation ID.
+- **Stateless:** no database or distributed cache. All information required to route replies back to Teams is carried in a cryptographically authenticated recipient correlation ID. Because there is no shared state across replicas, webhook delivery is intentionally **at-least-once** (if Genesys retries after a network timeout, a user may rarely receive a duplicate message; permanent Teams `4xx` errors such as blocked bots are acknowledged with `200 OK` to stop retries).
 - **Per-client isolation (one instance per client):** each client gets its own AKS deployment/release, its own Entra ID App Registration, and its own Genesys Cloud OAuth credential.
 - **KISS and YAGNI:** minimal **.NET 10 LTS** service design without heavy SDKs or unnecessary abstraction layers.
 - **Defense-in-depth security:** Microsoft-maintained JWT validation (Teams SDK) with fail-closed startup enforcement, HMAC-SHA256 webhook verification, HKDF-bound signed correlation IDs, strict `ServiceUrl` host allowlisting (anti-SSRF), fixed egress IP (NAT Gateway), and secretless Entra ID authentication (Workload Identity).
@@ -80,7 +80,8 @@ flowchart LR
 ## 4. Security Hardening Controls
 
 - **Fail-closed startup (`BridgeOptionsValidator`):** refuses to start if `AllowedTenantId` or `AzureAd:ClientId` is missing/invalid, if `AzureAd:DangerouslyAllowUnauthenticatedRequests` is enabled outside `Development`, if Genesys URLs are not strict `https://`, or if `WebhookSecret` has insufficient length.
-- **Anti-SSRF & Correlation Integrity:** `ServiceUrlValidator` blocks IP literals, `localhost`, non-default ports, credentials, query strings, and non-Microsoft domains; `RecipientIdCodec` signs every correlation token with an HKDF key bound to `(AllowedTenantId, IntegrationId)`.
+- **Anti-SSRF & Correlation Integrity:** `ServiceUrlValidator` blocks IP literals, `localhost`, non-default ports, credentials, query strings, and non-Microsoft domains; `RecipientIdCodec` signs every correlation token with an HKDF key bound to `(AllowedTenantId, IntegrationId)`. Note on rotation: because the signed correlation ID is also `channel.from.id` in Genesys, rotating `CorrelationSecret` changes `from.id` for subsequent inbound messages (starting a new Genesys conversation), while `PreviousCorrelationSecret` ensures in-flight replies still route back cleanly; schedule `CorrelationSecret` rotation during a maintenance window with no active conversations.
+- **Observability & Graceful Drain:** structured `Information` logs record message IDs and sanitized conversation IDs in both directions (never user message text), paired with `System.Diagnostics.Metrics` counters (`TeamsGenesysBridge` meter). Pods use a native 5-second Kubernetes `preStop` sleep plus a 20-second `ShutdownTimeout` within `terminationGracePeriodSeconds: 30` and fail `/health/ready` immediately on `SIGTERM`.
 - **DoS & Log-Forging Protection:** Kestrel `MaxRequestBodySize` defaults to 256 KB (`Server` header suppressed), `GenesysWebhookEndpoint` bounds stream reads without exception-driven flow, `LogSanitizer` strips control characters (`\r`, `\n`, `\t`), and non-Development environments emit structured JSON console logs.
 - **Supply-Chain Hygiene:** Central Package Management (`Directory.Packages.props`) and `NuGetAuditMode=all` (`NuGetAuditLevel=low` + `TreatWarningsAsErrors=true`) fail builds on any direct or transitive vulnerability.
 
