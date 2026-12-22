@@ -57,7 +57,7 @@ jobs:
             /t:PublishContainer \
             -p:ContainerRegistry=ghcr.io \
             -p:ContainerRepository="${{ steps.meta.outputs.owner }}/teams-genesys-bridge" \
-            -p:ContainerImageTags="${{ steps.meta.outputs.version }};sha-${{ steps.meta.outputs.short_sha }}"
+            -p:ContainerImageTags="${{ steps.meta.outputs.version }}%3Bsha-${{ steps.meta.outputs.short_sha }}"
 
       - name: Setup Helm
         uses: azure/setup-helm@v5
