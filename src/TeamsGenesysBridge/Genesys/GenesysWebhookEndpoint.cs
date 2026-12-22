@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using TeamsGenesysBridge.Configuration;
@@ -25,6 +26,7 @@ public static class GenesysWebhookEndpoint
         TenantIsolationGuard isolationGuard,
         RecipientIdCodec recipientIdCodec,
         ITeamsProactiveSender teamsProactiveSender,
+        BridgeMetrics metrics,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
@@ -32,18 +34,21 @@ public static class GenesysWebhookEndpoint
 
         if (!request.HasJsonContentType())
         {
+            metrics.RecordOutboundRejected("unsupported_media_type");
             return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
         }
 
         int maxPayloadBytes = options.Value.MaxRequestBodyBytes;
         if (request.ContentLength is { } contentLength && contentLength > maxPayloadBytes)
         {
+            metrics.RecordOutboundRejected("payload_too_large");
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
 
         BodyReadResult bodyRead = await TryReadBodyAsync(request.Body, maxPayloadBytes, cancellationToken);
         if (bodyRead.IsTooLarge)
         {
+            metrics.RecordOutboundRejected("payload_too_large");
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
 
@@ -53,6 +58,7 @@ public static class GenesysWebhookEndpoint
         if (!signatureValidator.IsValid(signature, rawBody))
         {
             logger.InvalidWebhookSignature();
+            metrics.RecordOutboundRejected("invalid_signature");
             return Results.Unauthorized();
         }
 
@@ -63,11 +69,13 @@ public static class GenesysWebhookEndpoint
         }
         catch (JsonException)
         {
+            metrics.RecordOutboundRejected("invalid_json");
             return Results.BadRequest();
         }
 
         if (payload is null)
         {
+            metrics.RecordOutboundRejected("empty_payload");
             return Results.BadRequest();
         }
 
@@ -82,22 +90,49 @@ public static class GenesysWebhookEndpoint
         if (!isolationGuard.IsIntegrationAllowed(payload.Channel?.Id))
         {
             logger.UnexpectedWebhookIntegration(LogSanitizer.Sanitize(payload.Channel?.Id));
+            metrics.RecordOutboundRejected("unexpected_integration");
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
         if (!recipientIdCodec.TryDecode(payload.Channel?.To?.Id, out TeamsConversationTarget? target))
         {
             logger.InvalidWebhookCorrelationId();
+            metrics.RecordOutboundRejected("invalid_correlation_id");
             return Results.BadRequest();
         }
 
-        await teamsProactiveSender.SendTextAsync(
-            target.ConversationId,
-            target.ServiceUrl,
-            payload.Text,
-            cancellationToken);
+        string safeMessageId = LogSanitizer.Sanitize(payload.Id);
+        string safeConversationId = LogSanitizer.Sanitize(target.ConversationId);
+
+        try
+        {
+            await teamsProactiveSender.SendTextAsync(
+                target.ConversationId,
+                target.ServiceUrl,
+                payload.Text,
+                cancellationToken);
+        }
+        catch (HttpRequestException ex) when (IsPermanentTeamsClientError(ex.StatusCode))
+        {
+            // Acknowledge permanent Teams 4xx errors (e.g. user blocked bot or conversation gone) so Genesys does not retry 5 times.
+            int statusCode = (int)ex.StatusCode!.Value;
+            logger.OutboundPermanentTeamsError(safeMessageId, statusCode, safeConversationId);
+            metrics.RecordOutboundPermanentTeamsError(statusCode);
+            return Results.Ok();
+        }
+
+        logger.OutboundMessageDelivered(safeMessageId, safeConversationId);
+        metrics.RecordOutboundDelivered();
 
         return Results.Ok();
+    }
+
+    private static bool IsPermanentTeamsClientError(HttpStatusCode? statusCode)
+    {
+        return statusCode is HttpStatusCode.BadRequest
+            or HttpStatusCode.Forbidden
+            or HttpStatusCode.NotFound
+            or HttpStatusCode.Gone;
     }
 
     private static async Task<BodyReadResult> TryReadBodyAsync(

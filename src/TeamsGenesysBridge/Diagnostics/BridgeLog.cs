@@ -20,6 +20,34 @@ internal static partial class BridgeLog
         string serviceUrl);
 
     [LoggerMessage(
+        EventId = 1003,
+        Level = LogLevel.Information,
+        Message = "Forwarded Teams message {MessageId} for conversation {ConversationId} to Genesys.")]
+    public static partial void InboundMessageForwarded(
+        this ILogger logger,
+        string messageId,
+        string conversationId);
+
+    [LoggerMessage(
+        EventId = 1004,
+        Level = LogLevel.Error,
+        Message = "Failed to deliver Teams message {MessageId} for conversation {ConversationId} to Genesys.")]
+    public static partial void InboundDeliveryFailed(
+        this ILogger logger,
+        Exception exception,
+        string messageId,
+        string conversationId);
+
+    [LoggerMessage(
+        EventId = 1005,
+        Level = LogLevel.Warning,
+        Message = "Failed to send fallback reply in Teams for conversation {ConversationId}.")]
+    public static partial void TeamsFallbackReplyFailed(
+        this ILogger logger,
+        Exception exception,
+        string conversationId);
+
+    [LoggerMessage(
         EventId = 2001,
         Level = LogLevel.Warning,
         Message = "Rejected Genesys webhook due to invalid HMAC signature.")]
@@ -38,6 +66,25 @@ internal static partial class BridgeLog
         Level = LogLevel.Warning,
         Message = "Rejected Genesys webhook with invalid or untrusted correlation recipient ID.")]
     public static partial void InvalidWebhookCorrelationId(this ILogger logger);
+
+    [LoggerMessage(
+        EventId = 2004,
+        Level = LogLevel.Information,
+        Message = "Delivered Genesys outbound message {MessageId} to Teams conversation {ConversationId}.")]
+    public static partial void OutboundMessageDelivered(
+        this ILogger logger,
+        string messageId,
+        string conversationId);
+
+    [LoggerMessage(
+        EventId = 2005,
+        Level = LogLevel.Warning,
+        Message = "Acknowledging Genesys webhook {MessageId} after permanent Teams HTTP {StatusCode} error for conversation {ConversationId}.")]
+    public static partial void OutboundPermanentTeamsError(
+        this ILogger logger,
+        string messageId,
+        int statusCode,
+        string conversationId);
 
     [LoggerMessage(
         EventId = 3001,

@@ -14,19 +14,24 @@ public sealed class TeamsInboundHandler(
     RecipientIdCodec recipientIdCodec,
     IGenesysClient genesysClient,
     IOptions<BridgeOptions> options,
+    BridgeMetrics metrics,
     ILogger<TeamsInboundHandler> logger)
 {
-    private readonly int _maxTextLength = options.Value.MaxMessageTextLength;
+    private readonly BridgeOptions _options = options.Value;
 
     public Task HandleMessageAsync(
         Context<MessageActivity> context,
         CancellationToken cancellationToken)
     {
-        return HandleActivityAsync(context.Activity, cancellationToken);
+        return HandleActivityAsync(
+            context.Activity,
+            (replyText, ct) => context.SendAsync(replyText, ct),
+            cancellationToken);
     }
 
     public async Task HandleActivityAsync(
         MessageActivity activity,
+        Func<string, CancellationToken, Task>? sendReplyAsync,
         CancellationToken cancellationToken)
     {
         string? activityTenantId = activity.TenantId;
@@ -36,11 +41,7 @@ public sealed class TeamsInboundHandler(
             logger.UnauthorizedTeamsTenant(
                 LogSanitizer.Sanitize(activityTenantId),
                 LogSanitizer.Sanitize(conversationTenantId));
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(activity.Text))
-        {
+            metrics.RecordInboundRejected("unauthorized_tenant");
             return;
         }
 
@@ -49,19 +50,74 @@ public sealed class TeamsInboundHandler(
         if (string.IsNullOrWhiteSpace(conversationId) || !serviceUrlValidator.IsAllowed(serviceUrl))
         {
             logger.UntrustedTeamsServiceUrl(LogSanitizer.Sanitize(serviceUrl?.ToString()));
+            metrics.RecordInboundRejected("untrusted_service_url");
+            return;
+        }
+
+        string safeConversationId = LogSanitizer.Sanitize(conversationId);
+        string safeMessageId = LogSanitizer.Sanitize(activity.Id);
+
+        if (string.IsNullOrWhiteSpace(activity.Text))
+        {
+            if (activity.Attachments is { Count: > 0 })
+            {
+                metrics.RecordInboundRejected("attachment_without_text");
+                await TrySendReplyAsync(sendReplyAsync, _options.UnsupportedAttachmentReply, safeConversationId, cancellationToken);
+            }
+
             return;
         }
 
         string correlationRecipientId = recipientIdCodec.Encode(
             new TeamsConversationTarget(conversationId, serviceUrl!));
 
-        string boundedText = GenesysClient.TruncatePreservingSurrogates(activity.Text, _maxTextLength);
+        bool wasTruncated = activity.Text.Length > _options.MaxMessageTextLength;
+        string boundedText = GenesysClient.TruncatePreservingSurrogates(activity.Text, _options.MaxMessageTextLength);
 
-        await genesysClient.SendInboundTextMessageAsync(
-            correlationRecipientId,
-            activity.From?.Name,
-            boundedText,
-            activity.Id,
-            cancellationToken);
+        try
+        {
+            await genesysClient.SendInboundTextMessageAsync(
+                correlationRecipientId,
+                activity.From?.Name,
+                boundedText,
+                activity.Id,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            logger.InboundDeliveryFailed(ex, safeMessageId, safeConversationId);
+            metrics.RecordInboundFailed();
+            await TrySendReplyAsync(sendReplyAsync, _options.GenesysDeliveryFailedReply, safeConversationId, cancellationToken);
+            return;
+        }
+
+        logger.InboundMessageForwarded(safeMessageId, safeConversationId);
+        metrics.RecordInboundForwarded();
+
+        if (wasTruncated)
+        {
+            await TrySendReplyAsync(sendReplyAsync, _options.MessageTooLongNotice, safeConversationId, cancellationToken);
+        }
+    }
+
+    private async Task TrySendReplyAsync(
+        Func<string, CancellationToken, Task>? sendReplyAsync,
+        string? text,
+        string safeConversationId,
+        CancellationToken cancellationToken)
+    {
+        if (sendReplyAsync is null || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        try
+        {
+            await sendReplyAsync(text, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            logger.TeamsFallbackReplyFailed(ex, safeConversationId);
+        }
     }
 }

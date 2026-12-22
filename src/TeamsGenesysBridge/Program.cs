@@ -39,7 +39,7 @@ builder.Services
     .ValidateOnStart();
 
 int shutdownTimeoutSeconds = builder.Configuration.GetValue<int?>(
-    $"{BridgeOptions.SectionName}:{nameof(BridgeOptions.ShutdownTimeoutSeconds)}") ?? 25;
+    $"{BridgeOptions.SectionName}:{nameof(BridgeOptions.ShutdownTimeoutSeconds)}") ?? 20;
 builder.Services.Configure<HostOptions>(options =>
 {
     options.ShutdownTimeout = TimeSpan.FromSeconds(Math.Clamp(shutdownTimeoutSeconds, 5, 300));
@@ -70,6 +70,7 @@ if (trustForwardedHeaders)
 }
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<BridgeMetrics>();
 builder.Services.AddSingleton<ServiceUrlValidator>();
 builder.Services.AddSingleton<TenantIsolationGuard>();
 builder.Services.AddSingleton<GenesysSignatureValidator>();

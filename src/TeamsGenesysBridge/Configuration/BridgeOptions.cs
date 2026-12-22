@@ -24,11 +24,20 @@ public sealed class BridgeOptions
 
     public int MaxMessageTextLength { get; init; } = 4_000;
 
-    public int ShutdownTimeoutSeconds { get; init; } = 25;
+    public int ShutdownTimeoutSeconds { get; init; } = 20;
 
     public bool TrustForwardedHeaders { get; init; }
 
     public string[] KnownProxies { get; init; } = [];
+
+    public string UnsupportedAttachmentReply { get; init; } =
+        "Attachments without text are not currently supported. Please send a text message.";
+
+    public string GenesysDeliveryFailedReply { get; init; } =
+        "Your message could not be delivered right now. Please try again in a moment.";
+
+    public string MessageTooLongNotice { get; init; } =
+        "Your message exceeded the maximum length and was truncated before delivery.";
 
     public GenesysOptions Genesys { get; init; } = new();
 }
