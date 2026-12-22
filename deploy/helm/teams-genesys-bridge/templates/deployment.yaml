@@ -13,10 +13,12 @@ spec:
   selector:
     matchLabels:
       {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: bridge
   template:
     metadata:
       labels:
         {{- include "teams-genesys-bridge.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: bridge
         {{- if .Values.workloadIdentity.enabled }}
         azure.workload.identity/use: "true"
         {{- end }}
@@ -111,6 +113,13 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: {{ .Values.secrets.keys.correlationSecret }}
+            {{- end }}
+            {{- if .Values.secrets.keys.previousCorrelationSecret }}
+            - name: Bridge__PreviousCorrelationSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.secrets.keys.previousCorrelationSecret }}
             {{- end }}
           startupProbe:
             httpGet:

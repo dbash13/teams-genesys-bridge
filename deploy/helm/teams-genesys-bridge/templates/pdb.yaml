@@ -10,4 +10,5 @@ spec:
   selector:
     matchLabels:
       {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: bridge
 {{- end }}

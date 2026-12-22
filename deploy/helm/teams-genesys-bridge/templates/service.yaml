@@ -16,3 +16,4 @@ spec:
       name: http
   selector:
     {{- include "teams-genesys-bridge.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge

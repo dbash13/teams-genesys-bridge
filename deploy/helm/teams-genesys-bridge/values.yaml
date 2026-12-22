@@ -17,11 +17,12 @@ serviceAccount:
   annotations: {}
 
 workloadIdentity:
-  # Secretless Entra ID authentication from AKS using Federated Identity Credentials
+  # Secretless Entra ID authentication from AKS using Federated Identity Credentials.
+  # Supports both Azure Bot User-Assigned Managed Identity (UAMI) and Single-Tenant App Registration.
   enabled: true
-  # Bot App Registration ClientId (multi-tenant in our Entra ID)
+  # UAMI ClientId or Single-Tenant Bot App Registration ClientId
   botClientId: ""
-  # Our Entra ID TenantId owning the Bot App Registration
+  # Our Entra ID TenantId owning the UAMI or Single-Tenant Bot App Registration
   botHomeTenantId: ""
 
 bridge:
@@ -33,8 +34,8 @@ bridge:
   trustForwardedHeaders: false
   knownProxies: []
   allowedServiceUrlHosts:
+    - "smba.trafficmanager.net"
     - ".botframework.com"
-    - ".trafficmanager.net"
     - ".teams.microsoft.com"
   genesys:
     apiBaseUrl: "https://api.mypurecloud.ie"
@@ -51,8 +52,10 @@ secrets:
     genesysClientId: "genesys-client-id"
     genesysClientSecret: "genesys-client-secret"
     genesysWebhookSecret: "genesys-webhook-secret"
-    # Optional dedicated correlation signing key; leave empty to derive via HKDF from webhook secret.
+    # Optional dedicated correlation signing key; recommended in production to decouple rotation from webhookSecret.
     correlationSecret: ""
+    # Optional previous correlation key accepted during zero-downtime key rotation windows.
+    previousCorrelationSecret: ""
 
 service:
   type: ClusterIP
