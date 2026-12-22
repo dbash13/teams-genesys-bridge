@@ -79,5 +79,13 @@ jobs:
             --username "${{ github.actor }}" \
             --password-stdin
 
-          helm push "./dist/teams-genesys-bridge-${{ steps.meta.outputs.version }}.tgz" \
-            "oci://ghcr.io/${{ steps.meta.outputs.owner }}/charts"
+          for attempt in 1 2 3; do
+            if helm push "./dist/teams-genesys-bridge-${{ steps.meta.outputs.version }}.tgz" \
+              "oci://ghcr.io/${{ steps.meta.outputs.owner }}/charts"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
