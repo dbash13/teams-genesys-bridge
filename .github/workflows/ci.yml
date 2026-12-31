@@ -37,13 +37,14 @@ jobs:
 
       - name: Build native .NET container archive
         run: |
-          mkdir -p ./dist
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
           dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
             -c Release \
             -r linux-x64 \
             /t:PublishContainer \
-            -p:ContainerArchiveOutputPath=./dist/bridge-image.tar \
+            -p:ContainerArchiveOutputPath="${GITHUB_WORKSPACE}/dist/bridge-image.tar" \
             -p:ContainerImageTag=0.1.0-ci
+          test -f "${GITHUB_WORKSPACE}/dist/bridge-image.tar"
 
       - name: Scan bridge container image for CVEs (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
