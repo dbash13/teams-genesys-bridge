@@ -132,14 +132,14 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Attest container image build provenance
-        uses: actions/attest-build-provenance@4d10147eb930fe04bb18821973a921d0a51f8d4f # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: "ghcr.io/${{ steps.meta.outputs.owner }}/teams-genesys-bridge"
           subject-digest: "${{ steps.push_image.outputs.digest }}"
           push-to-registry: true
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@7a3dfc4bc8d7e008b8b809a4d8c7c94ba057f920 # v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign container image with Cosign (keyless OIDC)
         run: |
@@ -193,7 +193,7 @@ jobs:
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Attest Helm chart build provenance
-        uses: actions/attest-build-provenance@4d10147eb930fe04bb18821973a921d0a51f8d4f # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "./dist/teams-genesys-bridge-${{ steps.meta.outputs.version }}.tgz"
 
