@@ -2,6 +2,7 @@ teams-genesys-bridge deployed for release "{{ .Release.Name }}" in namespace "{{
 
 Exposure mode: {{ .Values.exposure.mode }}
 Internal Service URL: http://{{ include "teams-genesys-bridge.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+Internal Management Port (pod-only): {{ .Values.bridge.managementPort }} (/health/live, /health/ready, /metrics)
 
 {{- if eq .Values.exposure.mode "cloudflare" }}
 Cloudflare Tunnel configuration checklist:
@@ -15,4 +16,5 @@ Kubernetes Ingress host: https://{{ .Values.exposure.hostname }}
   Exposed paths:
   - /api/messages
   - /api/genesys/webhook
+  Tip: Configure exposure.ingress.whitelistSourceRange or exposure.ingress.authenticatedOriginPulls to restrict origin access.
 {{- end }}

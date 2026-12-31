@@ -1,4 +1,11 @@
 {{- if .Values.networkPolicy.enabled -}}
+{{- $hasCloudflaredConnector := and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector -}}
+{{- $hasIngressSelectors := or (gt (len .Values.networkPolicy.ingressNamespaceSelector) 0) (gt (len .Values.networkPolicy.ingressPodSelector) 0) -}}
+{{- if and (not $hasCloudflaredConnector) (not $hasIngressSelectors) -}}
+{{- fail "networkPolicy.enabled=true requires exposure.cloudflare.deployConnector=true or non-empty networkPolicy.ingressNamespaceSelector / networkPolicy.ingressPodSelector" -}}
+{{- end -}}
+{{- $hasMetricsSelectors := or (gt (len .Values.networkPolicy.metricsNamespaceSelector) 0) (gt (len .Values.networkPolicy.metricsPodSelector) 0) -}}
+{{- $mgmtPort := int .Values.bridge.managementPort -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,35 +25,39 @@ spec:
     - ports:
         - protocol: TCP
           port: 8080
-      {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector .Values.networkPolicy.metricsNamespaceSelector .Values.networkPolicy.metricsPodSelector (and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector) }}
       from:
-        {{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector }}
+        {{- if $hasCloudflaredConnector }}
         - podSelector:
             matchLabels:
               {{- include "teams-genesys-bridge.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: cloudflared
         {{- end }}
-        {{- if or .Values.networkPolicy.ingressNamespaceSelector .Values.networkPolicy.ingressPodSelector }}
-        - {{- with .Values.networkPolicy.ingressNamespaceSelector }}
+        {{- if $hasIngressSelectors }}
+        -
+          {{- if .Values.networkPolicy.ingressNamespaceSelector }}
           namespaceSelector:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
           {{- end }}
-          {{- with .Values.networkPolicy.ingressPodSelector }}
+          {{- if .Values.networkPolicy.ingressPodSelector }}
           podSelector:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml .Values.networkPolicy.ingressPodSelector | nindent 12 }}
           {{- end }}
         {{- end }}
-        {{- if or .Values.networkPolicy.metricsNamespaceSelector .Values.networkPolicy.metricsPodSelector }}
-        - {{- with .Values.networkPolicy.metricsNamespaceSelector }}
+    {{- if $hasMetricsSelectors }}
+    - ports:
+        - protocol: TCP
+          port: {{ $mgmtPort }}
+      from:
+        -
+          {{- if .Values.networkPolicy.metricsNamespaceSelector }}
           namespaceSelector:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml .Values.networkPolicy.metricsNamespaceSelector | nindent 12 }}
           {{- end }}
-          {{- with .Values.networkPolicy.metricsPodSelector }}
+          {{- if .Values.networkPolicy.metricsPodSelector }}
           podSelector:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml .Values.networkPolicy.metricsPodSelector | nindent 12 }}
           {{- end }}
-        {{- end }}
-      {{- end }}
+    {{- end }}
   egress:
     - ports:
         - protocol: UDP
@@ -56,7 +67,17 @@ spec:
     - ports:
         - protocol: TCP
           port: 443
-{{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector }}
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.egress443ExceptCidrs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+    {{- with .Values.networkPolicy.additionalEgressRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if $hasCloudflaredConnector }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -86,6 +107,13 @@ spec:
           port: 7844
         - protocol: TCP
           port: 443
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.egress443ExceptCidrs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
     - to:
         - podSelector:
             matchLabels:

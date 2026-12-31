@@ -55,7 +55,8 @@ spec:
             - tunnel
             - --no-autoupdate
             - --metrics
-            - 0.0.0.0:2000
+            - 127.0.0.1:2000
+            - --management-diagnostics=false
             - run
           env:
             - name: TUNNEL_TOKEN
@@ -64,15 +65,23 @@ spec:
                   name: {{ $tokenSecret }}
                   key: {{ .Values.exposure.cloudflare.tunnelTokenSecretKey }}
           livenessProbe:
-            httpGet:
-              path: /ready
-              port: 2000
+            exec:
+              command:
+                - cloudflared
+                - tunnel
+                - --metrics
+                - 127.0.0.1:2000
+                - ready
             initialDelaySeconds: 10
             periodSeconds: 15
           readinessProbe:
-            httpGet:
-              path: /ready
-              port: 2000
+            exec:
+              command:
+                - cloudflared
+                - tunnel
+                - --metrics
+                - 127.0.0.1:2000
+                - ready
             initialDelaySeconds: 5
             periodSeconds: 10
           resources:
@@ -82,4 +91,14 @@ spec:
             limits:
               cpu: 250m
               memory: 128Mi
+      {{- if .Values.exposure.cloudflare.topologySpreadConstraints.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.exposure.cloudflare.topologySpreadConstraints.maxSkew }}
+          topologyKey: {{ .Values.exposure.cloudflare.topologySpreadConstraints.topologyKey | quote }}
+          whenUnsatisfiable: {{ .Values.exposure.cloudflare.topologySpreadConstraints.whenUnsatisfiable | quote }}
+          labelSelector:
+            matchLabels:
+              {{- include "teams-genesys-bridge.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: cloudflared
+      {{- end }}
 {{- end }}
