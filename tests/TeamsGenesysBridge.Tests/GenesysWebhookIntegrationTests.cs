@@ -1,14 +1,17 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using TeamsGenesysBridge.Correlation;
+using TeamsGenesysBridge.Diagnostics;
 using TeamsGenesysBridge.Genesys;
 using TeamsGenesysBridge.Teams;
 
@@ -36,20 +39,90 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
     [Theory]
     [InlineData("/health/live")]
     [InlineData("/health/ready")]
-    public async Task HealthEndpoints_ReturnOkWithSecurityHeaders(string path)
+    [InlineData("/metrics")]
+    public async Task ManagementEndpoints_Return404OnPublicPort(string path)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpClient client = _factory.CreateClient();
 
         using HttpResponseMessage response = await client.GetAsync(path, ct);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
-        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/health/live/")]
+    [InlineData("/health/ready/")]
+    [InlineData("/metrics/")]
+    [InlineData("/HEALTH/READY/")]
+    public async Task ManagementEndpointsWithTrailingSlash_Return404OnPublicPort(string path)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(path, ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/health/live")]
+    [InlineData("/health/ready")]
+    public async Task HealthEndpoints_ReturnOkWithSecurityHeadersOnManagementPort(string path)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        HttpContext context = await _factory.Server.SendAsync(ctx =>
+        {
+            ctx.Connection.LocalPort = 8081;
+            ctx.Request.Method = HttpMethods.Get;
+            ctx.Request.Scheme = Uri.UriSchemeHttp;
+            ctx.Request.Host = new HostString("10.244.0.5", 8081);
+            ctx.Request.Path = path;
+        }, ct);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal("nosniff", context.Response.Headers.XContentTypeOptions.ToString());
+        Assert.Contains("no-store", context.Response.Headers.CacheControl.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/messages")]
+    [InlineData("POST", "/api/genesys/webhook")]
+    public async Task ApiEndpoints_Return404OnManagementPort(string method, string path)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        HttpContext context = await _factory.Server.SendAsync(ctx =>
+        {
+            ctx.Connection.LocalPort = 8081;
+            ctx.Request.Method = method;
+            ctx.Request.Scheme = Uri.UriSchemeHttp;
+            ctx.Request.Host = new HostString("10.244.0.5", 8081);
+            ctx.Request.Path = path;
+        }, ct);
+
+        Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
     }
 
     [Fact]
-    public async Task MetricsEndpoint_ExposesPrometheusBridgeCounters()
+    public async Task PublicListener_RejectsDisallowedHostHeaderWith400()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/genesys/webhook")
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Host = "evil.example.com";
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task MetricsEndpoint_ExposesPrometheusBridgeCountersOnManagementPort()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpClient client = _factory.CreateClient();
@@ -60,10 +133,19 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
         };
         using HttpResponseMessage _ = await client.SendAsync(invalidRequest, ct);
 
-        using HttpResponseMessage metricsResponse = await client.GetAsync("/metrics", ct);
-        string body = await metricsResponse.Content.ReadAsStringAsync(ct);
+        HttpContext metricsContext = await _factory.Server.SendAsync(ctx =>
+        {
+            ctx.Connection.LocalPort = 8081;
+            ctx.Request.Method = HttpMethods.Get;
+            ctx.Request.Scheme = Uri.UriSchemeHttp;
+            ctx.Request.Host = new HostString("10.244.0.5", 8081);
+            ctx.Request.Path = "/metrics";
+        }, ct);
 
-        Assert.Equal(HttpStatusCode.OK, metricsResponse.StatusCode);
+        using var reader = new StreamReader(metricsContext.Response.Body);
+        string body = await reader.ReadToEndAsync(ct);
+
+        Assert.Equal(StatusCodes.Status200OK, metricsContext.Response.StatusCode);
         Assert.Contains("bridge_outbound_rejected", body, StringComparison.Ordinal);
     }
 
@@ -241,19 +323,158 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
             && m.Text == "Reply for User 2");
     }
 
-    private static byte[] SerializeWebhook(string integrationId, string recipientId, string text)
+    [Fact]
+    public async Task Webhook_AcceptsMessageWhenChannelTimeIsWithinReplayWindow()
     {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-fresh-ts",
+            new Uri("https://smba.trafficmanager.net/emea")));
+        string channelTime = _factory.FakeTime.GetUtcNow().AddSeconds(-60).ToString("O", CultureInfo.InvariantCulture);
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Fresh reply", channelTime));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Single(_factory.SentMessages);
+    }
+
+    [Theory]
+    [InlineData(-301)]
+    [InlineData(301)]
+    public async Task Webhook_RejectsOutsideWindowTimestampWith401(int offsetSeconds)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        List<string?> rejectedReasons = [];
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == BridgeMetrics.MeterName
+                && instrument.Name == "bridge.outbound.rejected")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            foreach (KeyValuePair<string, object?> tag in tags)
+            {
+                if (tag.Key == "reason")
+                {
+                    rejectedReasons.Add(tag.Value?.ToString());
+                }
+            }
+        });
+        listener.Start();
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-stale-ts",
+            new Uri("https://smba.trafficmanager.net/emea")));
+        string channelTime = _factory.FakeTime.GetUtcNow()
+            .AddSeconds(offsetSeconds)
+            .ToString("O", CultureInfo.InvariantCulture);
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Replayed reply", channelTime));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(_factory.SentMessages);
+        Assert.Contains("timestamp_outside_window", rejectedReasons);
+    }
+
+    [Fact]
+    public async Task Webhook_ReturnsBadRequestWhenChannelTimeIsMalformed()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-bad-ts",
+            new Uri("https://smba.trafficmanager.net/emea")));
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Bad timestamp", "not-a-timestamp"));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_factory.SentMessages);
+    }
+
+    [Fact]
+    public async Task Webhook_AllowsMissingChannelTimeWhenNotRequired()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpClient client = _factory.CreateClient();
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-no-ts",
+            new Uri("https://smba.trafficmanager.net/emea")));
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Missing timestamp allowed"));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Single(_factory.SentMessages);
+    }
+
+    [Fact]
+    public async Task Webhook_RejectsMissingChannelTimeWhenRequireWebhookTimestampIsEnabled()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using WebApplicationFactory<Program> strictFactory = _factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("Bridge:Genesys:RequireWebhookTimestamp", "true"));
+        using HttpClient client = strictFactory.CreateClient();
+
+        string recipientId = _codec.Encode(new TeamsConversationTarget(
+            "conv-require-ts",
+            new Uri("https://smba.trafficmanager.net/emea")));
+
+        using HttpRequestMessage request = CreateSignedWebhookRequest(
+            SerializeWebhook(IntegrationId, recipientId, "Missing timestamp rejected"));
+
+        using HttpResponseMessage response = await client.SendAsync(request, ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_factory.SentMessages);
+    }
+
+    private static byte[] SerializeWebhook(
+        string integrationId,
+        string recipientId,
+        string text,
+        string? channelTime = null)
+    {
+        object channel = channelTime is null
+            ? new
+            {
+                id = integrationId,
+                to = new { id = recipientId }
+            }
+            : new
+            {
+                id = integrationId,
+                to = new { id = recipientId },
+                time = channelTime
+            };
+
         var payload = new
         {
             id = Guid.NewGuid().ToString("N"),
             type = "Text",
             direction = "Outbound",
             text,
-            channel = new
-            {
-                id = integrationId,
-                to = new { id = recipientId }
-            }
+            channel
         };
 
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
@@ -278,10 +499,16 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
     {
         public ConcurrentBag<SentTeamsMessage> SentMessages { get; } = [];
         public Exception? NextSendException { get; set; }
+        internal GenesysTokenProviderTests.AdjustableTimeProvider FakeTime { get; } =
+            new(new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero));
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            builder.UseSetting("AllowedHosts", "localhost;127.0.0.1;[::1]");
             builder.UseSetting("AzureAd:ClientId", BotClientId);
+            builder.UseSetting("AzureAd:TenantId", AllowedTenantId);
+            builder.UseSetting("AzureAd:ClientCredentials:0:SourceType", "ClientSecret");
+            builder.UseSetting("AzureAd:ClientCredentials:0:ClientSecret", "integration-test-bot-client-secret");
             builder.UseSetting("Bridge:AllowedTenantId", AllowedTenantId);
             builder.UseSetting("Bridge:MaxRequestBodyBytes", MaxPayloadBytes.ToString(CultureInfo.InvariantCulture));
             builder.UseSetting("Bridge:Genesys:ApiBaseUrl", "https://api.mypurecloud.ie");
@@ -293,6 +520,8 @@ public sealed class GenesysWebhookIntegrationTests : IClassFixture<GenesysWebhoo
 
             builder.ConfigureServices(services =>
             {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(FakeTime);
                 services.RemoveAll<ITeamsProactiveSender>();
                 services.AddSingleton<ITeamsProactiveSender>(new RecordingTeamsSender(this));
             });

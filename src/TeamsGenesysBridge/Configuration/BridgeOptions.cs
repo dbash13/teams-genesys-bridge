@@ -24,11 +24,17 @@ public sealed class BridgeOptions
 
     public int MaxMessageTextLength { get; init; } = 4_000;
 
+    public int PublicPort { get; init; } = 8080;
+
+    public int ManagementPort { get; init; } = 8081;
+
     public int ShutdownTimeoutSeconds { get; init; } = 20;
 
     public bool TrustForwardedHeaders { get; init; }
 
     public string[] KnownProxies { get; init; } = [];
+
+    public string[] KnownIPNetworks { get; init; } = [];
 
     public string UnsupportedAttachmentReply { get; init; } =
         "Attachments without text are not currently supported. Please send a text message.";
@@ -62,4 +68,8 @@ public sealed class GenesysOptions
     public int RequestTimeoutSeconds { get; init; } = 10;
 
     public int MaxRetryAttempts { get; init; } = 2;
+
+    public int WebhookReplayWindowSeconds { get; init; } = 300;
+
+    public bool RequireWebhookTimestamp { get; init; }
 }

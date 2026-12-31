@@ -12,3 +12,19 @@ spec:
       {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: bridge
 {{- end }}
+{{- if and (eq .Values.exposure.mode "cloudflare") .Values.exposure.cloudflare.deployConnector .Values.exposure.cloudflare.podDisruptionBudget.enabled (gt (int .Values.exposure.cloudflare.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "teams-genesys-bridge.fullname" . }}-cloudflared
+  labels:
+    {{- include "teams-genesys-bridge.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cloudflared
+spec:
+  minAvailable: {{ .Values.exposure.cloudflare.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "teams-genesys-bridge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: cloudflared
+{{- end }}

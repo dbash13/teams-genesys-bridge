@@ -16,6 +16,8 @@ workloadIdentity:
 
 bridge:
   allowedTenantId: "00000000-0000-0000-0000-000000000003"
+  # Leave allowedHosts empty to derive AllowedHosts from exposure.hostname (or set explicit semicolon-separated hosts)
+  allowedHosts: ""
   genesys:
     apiBaseUrl: "https://api.mypurecloud.ie"
     loginBaseUrl: "https://login.mypurecloud.ie"

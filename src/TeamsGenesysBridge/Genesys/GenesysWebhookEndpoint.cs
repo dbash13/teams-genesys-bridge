@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -27,6 +28,7 @@ public static class GenesysWebhookEndpoint
         RecipientIdCodec recipientIdCodec,
         ITeamsProactiveSender teamsProactiveSender,
         BridgeMetrics metrics,
+        TimeProvider timeProvider,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
@@ -92,6 +94,39 @@ public static class GenesysWebhookEndpoint
             logger.UnexpectedWebhookIntegration(LogSanitizer.Sanitize(payload.Channel?.Id));
             metrics.RecordOutboundRejected("unexpected_integration");
             return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        string? eventTimeRaw = payload.Channel?.Time;
+        if (string.IsNullOrWhiteSpace(eventTimeRaw))
+        {
+            if (options.Value.Genesys.RequireWebhookTimestamp)
+            {
+                logger.MissingWebhookTimestamp();
+                metrics.RecordOutboundRejected("missing_timestamp");
+                return Results.BadRequest();
+            }
+        }
+        else
+        {
+            if (!DateTimeOffset.TryParse(
+                eventTimeRaw,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out DateTimeOffset eventTime))
+            {
+                logger.InvalidWebhookTimestamp(LogSanitizer.Sanitize(eventTimeRaw));
+                metrics.RecordOutboundRejected("invalid_timestamp");
+                return Results.BadRequest();
+            }
+
+            TimeSpan skew = timeProvider.GetUtcNow() - eventTime;
+            TimeSpan window = TimeSpan.FromSeconds(options.Value.Genesys.WebhookReplayWindowSeconds);
+            if (skew > window || skew < -window)
+            {
+                logger.ExpiredWebhookTimestamp(LogSanitizer.Sanitize(eventTimeRaw));
+                metrics.RecordOutboundRejected("timestamp_outside_window");
+                return Results.Unauthorized();
+            }
         }
 
         if (!recipientIdCodec.TryDecode(payload.Channel?.To?.Id, out TeamsConversationTarget? target))

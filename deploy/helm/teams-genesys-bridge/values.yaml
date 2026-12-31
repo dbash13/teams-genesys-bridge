@@ -44,11 +44,15 @@ workloadIdentity:
 bridge:
   # Client's Microsoft Teams Entra ID TenantId (strict isolation boundary)
   allowedTenantId: ""
+  managementPort: 8081
+  # Optional semicolon-separated AllowedHosts override (falls back to exposure.hostname; '*' is rejected)
+  allowedHosts: ""
   maxRequestBodyBytes: 262144
   maxMessageTextLength: 4000
   shutdownTimeoutSeconds: 20
   trustForwardedHeaders: false
   knownProxies: []
+  knownIPNetworks: []
   allowedServiceUrlHosts:
     - "smba.trafficmanager.net"
     - ".botframework.com"
@@ -65,6 +69,8 @@ bridge:
     integrationId: ""
     requestTimeoutSeconds: 10
     maxRetryAttempts: 2
+    webhookReplayWindowSeconds: 300
+    requireWebhookTimestamp: false
 
 secrets:
   # Kubernetes Secret pre-populated by Azure Key Vault CSI Driver or External Secrets Operator.
@@ -74,8 +80,8 @@ secrets:
     genesysClientId: "genesys-client-id"
     genesysClientSecret: "genesys-client-secret"
     genesysWebhookSecret: "genesys-webhook-secret"
-    # Optional dedicated correlation signing key; recommended in production to decouple rotation from webhookSecret.
-    correlationSecret: ""
+    # Dedicated correlation signing key; decouples correlation token rotation from webhookSecret.
+    correlationSecret: "correlation-secret"
     # Optional previous correlation key accepted during zero-downtime key rotation windows.
     previousCorrelationSecret: ""
     # Required only when botAuth.mode="clientSecret".
@@ -100,17 +106,29 @@ exposure:
     replicas: 2
     image:
       repository: "cloudflare/cloudflared"
-      # Configurable immutable tag (or pin digest below) so you can upgrade immediately on CVEs
+      # Configurable immutable tag and pinned multi-arch index digest
       tag: "2026.12.2"
-      digest: ""
+      digest: "sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
       pullPolicy: IfNotPresent
     # Kubernetes Secret holding the Cloudflare Tunnel token when deployConnector=true
     tunnelTokenSecretName: ""
     tunnelTokenSecretKey: "tunnel-token"
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+    topologySpreadConstraints:
+      enabled: true
+      maxSkew: 1
+      topologyKey: "kubernetes.io/hostname"
+      whenUnsatisfiable: "ScheduleAnyway"
 
   ingress:
     className: "nginx"
     annotations: {}
+    whitelistSourceRange: []
+    authenticatedOriginPulls:
+      enabled: false
+      secretName: ""
     tls:
       enabled: true
       secretName: ""
@@ -120,9 +138,18 @@ networkPolicy:
   # Namespace/pod labels allowed to reach port 8080 (e.g. cloudflared or ingress-nginx namespace)
   ingressNamespaceSelector: {}
   ingressPodSelector: {}
-  # Optional namespace/pod labels for Prometheus scraping /metrics on port 8080
+  # Optional namespace/pod labels for Prometheus scraping /metrics on the management port (8081)
   metricsNamespaceSelector: {}
   metricsPodSelector: {}
+  # Private, loopback, link-local, and CGNAT CIDRs blocked from outbound HTTPS/tunnel egress
+  egress443ExceptCidrs:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+    - "169.254.0.0/16"
+    - "127.0.0.0/8"
+    - "100.64.0.0/10"
+  additionalEgressRules: []
 
 podDisruptionBudget:
   enabled: true

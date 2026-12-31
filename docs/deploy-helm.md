@@ -4,7 +4,19 @@ The published OCI Helm chart (`oci://ghcr.io/dbash13/charts/teams-genesys-bridge
 
 ---
 
-## 1. Choose a Bot Authentication Mode (`botAuth.mode`)
+## 1. Security Defaults & Fail-Closed Guardrails
+
+The Helm chart enforces several fail-closed checks at `helm template` / `helm upgrade` time:
+
+- **Listener separation (`8080` vs `8081`):** `Service` exposes only public port `8080` (`/api/messages`, `/api/genesys/webhook`). Probes and `prometheus.io/port` target internal `management` port `8081` (`/health/live`, `/health/ready`, `/metrics`).
+- **Host header restriction (`AllowedHosts`):** set `exposure.hostname` (or override with `bridge.allowedHosts`). Rendering fails if both are empty or contain `*`.
+- **Fail-closed `NetworkPolicy`:** when `networkPolicy.enabled=true`, you must either enable `exposure.cloudflare.deployConnector=true` or set non-empty `networkPolicy.ingressNamespaceSelector` / `networkPolicy.ingressPodSelector`. Egress `:443` excludes private, loopback, link-local IMDS, and CGNAT CIDRs via `networkPolicy.egress443ExceptCidrs`.
+- **Entra ID coherence:** `workloadIdentity.botHomeTenantId` is always required (`AzureAd__TenantId`), and `botAuth.mode=workloadIdentity` fails if `workloadIdentity.enabled=false`.
+- **Ingress TLS & origin protection:** `exposure.mode=ingress` requires `exposure.ingress.tls.enabled=true` (with `secretName`) and supports `whitelistSourceRange` and `authenticatedOriginPulls` (requiring `secretName` when enabled).
+
+---
+
+## 2. Choose a Bot Authentication Mode (`botAuth.mode`)
 
 | Mode | Best For | Secretless? | How It Authenticates to Entra ID |
 |---|---|---|---|
@@ -14,11 +26,11 @@ The published OCI Helm chart (`oci://ghcr.io/dbash13/charts/teams-genesys-bridge
 
 ### Kubernetes Secret Key Naming Note
 
-Kubernetes `Secret` keys may be lowercase or uppercase (for example `genesys-client-secret` or `GENESYS_CLIENT_SECRET`). By default the chart expects lowercase kebab-case keys and maps them to .NET environment variables (`Bridge__Genesys__ClientSecret`, etc.). You can customize every key name under `secrets.keys.*` in your client values file.
+Kubernetes `Secret` keys may be lowercase or uppercase (for example `genesys-client-secret` or `GENESYS_CLIENT_SECRET`). By default the chart expects lowercase kebab-case keys and maps them to .NET environment variables (`Bridge__Genesys__ClientSecret`, etc.). `secrets.keys.correlationSecret` defaults to `"correlation-secret"`, and you can customize every key name under `secrets.keys.*` in your client values file.
 
 ---
 
-## 2. Mode A: AKS with Workload Identity (Default, Secretless)
+## 3. Mode A: AKS with Workload Identity (Default, Secretless)
 
 1. Configure a **Federated Identity Credential** on your UAMI or Single-Tenant Bot App Registration trusting your AKS OIDC issuer with subject `system:serviceaccount:bridge-acme:teams-genesys-bridge` and audience `api://AzureADTokenExchange`.
 2. Sync the 4 Genesys/correlation secrets from Azure Key Vault into `bridge-acme-genesys-secrets` (using External Secrets Operator or Key Vault CSI Driver), or create the secret imperatively for staging:
@@ -43,9 +55,11 @@ helm upgrade --install bridge-acme oci://ghcr.io/dbash13/charts/teams-genesys-br
   --set image.tag=0.1.4
 ```
 
+*(Optional: verify the chart and image signatures beforehand with `cosign verify` against the GitHub OIDC issuer `https://token.actions.githubusercontent.com`.)*
+
 ---
 
-## 3. Mode B: Bare-Metal / k3s Production with Certificate (`botAuth.mode=certificate`)
+## 4. Mode B: Bare-Metal / k3s Production with Certificate (`botAuth.mode=certificate`)
 
 Use an RSA certificate (PEM or PFX; Entra ID accepts RSA keys only) uploaded to your Single-Tenant Bot App Registration in Entra ID:
 
@@ -92,7 +106,7 @@ helm upgrade --install bridge-acme oci://ghcr.io/dbash13/charts/teams-genesys-br
 
 ---
 
-## 4. Mode C: k3s / Quick Testing with Client Secret (`botAuth.mode=clientSecret`)
+## 5. Mode C: k3s / Quick Testing with Client Secret (`botAuth.mode=clientSecret`)
 
 Fastest way to test in a single-node **k3s** cluster with a dedicated Cloudflare Tunnel connector:
 
@@ -166,7 +180,17 @@ helm upgrade --install bridge-test oci://ghcr.io/dbash13/charts/teams-genesys-br
 
 ---
 
-## 5. Switching Exposure Mode (`cloudflare` vs `ingress`)
+## 6. Switching Exposure Mode (`cloudflare` vs `ingress`) & Advanced Networking
 
-- **Cloudflare Tunnel (default):** `exposure.mode: "cloudflare"` keeps the service as an internal `ClusterIP` on port `8080`. Set `exposure.cloudflare.deployConnector: false` when using a shared cluster `cloudflared`, or `true` to deploy a dedicated connector inside the release namespace.
-- **Standard Kubernetes TLS Ingress:** set `exposure.mode: "ingress"`, `exposure.hostname`, `exposure.ingress.className`, and `exposure.ingress.tls.secretName`. The Ingress template exposes strictly `Exact` paths `/api/messages` and `/api/genesys/webhook`.
+- **Cloudflare Tunnel (default):** `exposure.mode: "cloudflare"` keeps the service as an internal `ClusterIP` on port `8080`.
+  - Set `exposure.cloudflare.deployConnector: false` when using a shared cluster `cloudflared` (and supply `networkPolicy.ingressNamespaceSelector` / `networkPolicy.ingressPodSelector` so `NetworkPolicy` allows only your tunnel pods onto `:8080`).
+  - Set `exposure.cloudflare.deployConnector: true` to deploy a dedicated connector inside the release namespace (pinned by digest, with `PodDisruptionBudget`, `topologySpreadConstraints`, loopback-only `127.0.0.1:2000` metrics, and `cloudflared tunnel --metrics 127.0.0.1:2000 ready` probes).
+- **Standard Kubernetes TLS Ingress:** set `exposure.mode: "ingress"`, `exposure.hostname`, `exposure.ingress.className`, `exposure.ingress.tls.enabled: true`, and `exposure.ingress.tls.secretName`. The Ingress template exposes strictly `Exact` paths `/api/messages` and `/api/genesys/webhook`.
+  - When fronted by Cloudflare proxy or a fixed upstream proxy, restrict direct origin access using `exposure.ingress.whitelistSourceRange` and/or `exposure.ingress.authenticatedOriginPulls` (`enabled: true`, `secretName: "<cloudflare-origin-pull-ca-secret>"`).
+- **Forwarded headers & Prometheus scraping:** if you set `bridge.trustForwardedHeaders: true`, populate `bridge.knownProxies` and/or `bridge.knownIPNetworks` (CIDR ranges such as `10.244.0.0/16`). To allow Prometheus scraping on internal management port `8081`, set `networkPolicy.metricsNamespaceSelector` / `networkPolicy.metricsPodSelector`.
+
+## 7. Secret Rotation & Webhook Anti-Replay
+
+- **Anti-replay:** `bridge.genesys.webhookReplayWindowSeconds` defaults to `300` (`1..3600`). Keep `bridge.genesys.requireWebhookTimestamp: false` until real Genesys webhook payloads confirm `channel.time` presence, then set it to `true`.
+- **Rotating `WebhookSecret`:** update the secret in Genesys Cloud and Azure Key Vault / Kubernetes `Secret` (for example every 90 days) and roll the Deployment.
+- **Zero-downtime `CorrelationSecret` rotation:** schedule during a low-traffic maintenance window (because changing `CorrelationSecret` changes `channel.from.id` for new inbound messages). Set `secrets.keys.previousCorrelationSecret` to the outgoing secret key and `secrets.keys.correlationSecret` to the new secret key, roll out, wait for active conversations to drain, and remove `previousCorrelationSecret`.

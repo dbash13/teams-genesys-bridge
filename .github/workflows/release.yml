@@ -8,18 +8,31 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
     name: Build, Verify & Publish to GHCR
     runs-on: ubuntu-latest
+    environment: production
     env:
       DOTNET_NOLOGO: "true"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Enforce origin/main ancestry for release tag
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Release commit $GITHUB_SHA must be an ancestor of origin/main." >&2
+            exit 1
+          fi
 
       - name: Extract SemVer and lowercase owner
         id: meta
@@ -36,7 +49,7 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET from global.json
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
 
@@ -46,7 +59,52 @@ jobs:
           dotnet list TeamsGenesysBridge.slnx package --vulnerable --include-transitive
           dotnet test --no-restore -c Release --solution TeamsGenesysBridge.slnx
 
+      - name: Build native .NET container archive
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
+            -c Release \
+            -r linux-x64 \
+            /t:PublishContainer \
+            -p:ContainerArchiveOutputPath="${GITHUB_WORKSPACE}/dist/bridge-image.tar" \
+            -p:ContainerImageTag="${{ steps.meta.outputs.version }}"
+          test -f "${GITHUB_WORKSPACE}/dist/bridge-image.tar"
+
+      - name: Scan bridge container image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          input: "./dist/bridge-image.tar"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
+      - name: Resolve pinned cloudflared image from Helm values
+        id: cloudflared
+        run: |
+          CF_REPO=$(yq -r '.exposure.cloudflare.image.repository' deploy/helm/teams-genesys-bridge/values.yaml)
+          CF_TAG=$(yq -r '.exposure.cloudflare.image.tag' deploy/helm/teams-genesys-bridge/values.yaml)
+          CF_DIGEST=$(yq -r '.exposure.cloudflare.image.digest // ""' deploy/helm/teams-genesys-bridge/values.yaml)
+          if [ -n "$CF_DIGEST" ]; then
+            CF_IMAGE="${CF_REPO}@${CF_DIGEST}"
+          else
+            CF_IMAGE="${CF_REPO}:${CF_TAG}"
+          fi
+          echo "image=${CF_IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Scan cloudflared container image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "${{ steps.cloudflared.outputs.image }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
       - name: Publish native .NET container image to GHCR
+        id: push_image
         env:
           SDK_CONTAINER_REGISTRY_UNAME: ${{ github.actor }}
           SDK_CONTAINER_REGISTRY_PWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -59,10 +117,40 @@ jobs:
             -p:ContainerRegistry=ghcr.io \
             -p:ContainerRepository="${{ steps.meta.outputs.owner }}/teams-genesys-bridge"
 
+          GHCR_TOKEN=$(curl -fsSL -u "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
+            "https://ghcr.io/token?scope=repository:${{ steps.meta.outputs.owner }}/teams-genesys-bridge:pull" \
+            | jq -r '.token')
+          DIGEST=$(curl -fsSI \
+            -H "Authorization: Bearer ${GHCR_TOKEN}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${{ steps.meta.outputs.owner }}/teams-genesys-bridge/manifests/${{ steps.meta.outputs.version }}" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tail -n1)
+          if [ -z "$DIGEST" ]; then
+            echo "Failed to resolve GHCR image digest for tag ${{ steps.meta.outputs.version }}" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest container image build provenance
+        uses: actions/attest-build-provenance@4d10147eb930fe04bb18821973a921d0a51f8d4f # v4.2.2
+        with:
+          subject-name: "ghcr.io/${{ steps.meta.outputs.owner }}/teams-genesys-bridge"
+          subject-digest: "${{ steps.push_image.outputs.digest }}"
+          push-to-registry: true
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@7a3dfc4bc8d7e008b8b809a4d8c7c94ba057f920 # v4.1.4
+
+      - name: Sign container image with Cosign (keyless OIDC)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
+          cosign sign --yes "ghcr.io/${{ steps.meta.outputs.owner }}/teams-genesys-bridge@${{ steps.push_image.outputs.digest }}"
+
       - name: Setup Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Lint, package, and push Helm chart to GHCR (OCI)
+        id: push_helm
         env:
           HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -89,3 +177,26 @@ jobs:
             fi
             sleep 5
           done
+
+          GHCR_CHART_TOKEN=$(curl -fsSL -u "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
+            "https://ghcr.io/token?scope=repository:${{ steps.meta.outputs.owner }}/charts/teams-genesys-bridge:pull" \
+            | jq -r '.token')
+          CHART_DIGEST=$(curl -fsSI \
+            -H "Authorization: Bearer ${GHCR_CHART_TOKEN}" \
+            -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${{ steps.meta.outputs.owner }}/charts/teams-genesys-bridge/manifests/${{ steps.meta.outputs.version }}" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tail -n1)
+          if [ -z "$CHART_DIGEST" ]; then
+            echo "Failed to resolve GHCR Helm chart digest for tag ${{ steps.meta.outputs.version }}" >&2
+            exit 1
+          fi
+          echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest Helm chart build provenance
+        uses: actions/attest-build-provenance@4d10147eb930fe04bb18821973a921d0a51f8d4f # v4.2.2
+        with:
+          subject-path: "./dist/teams-genesys-bridge-${{ steps.meta.outputs.version }}.tgz"
+
+      - name: Sign Helm OCI artifact with Cosign (keyless OIDC)
+        run: |
+          cosign sign --yes "ghcr.io/${{ steps.meta.outputs.owner }}/charts/teams-genesys-bridge@${{ steps.push_helm.outputs.digest }}"

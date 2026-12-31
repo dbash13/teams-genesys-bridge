@@ -12,6 +12,7 @@ public sealed class GenesysTransientRetryHandler(
 {
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(5);
     private readonly int _maxRetries = options.Value.Genesys.MaxRetryAttempts;
+    private readonly TimeSpan _attemptTimeout = TimeSpan.FromSeconds(options.Value.Genesys.RequestTimeoutSeconds);
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
@@ -24,11 +25,13 @@ public sealed class GenesysTransientRetryHandler(
         for (int attempt = 0; ; attempt++)
         {
             using HttpRequestMessage attemptRequest = CloneRequest(request, bufferedContent);
+            using var attemptTimeoutCts = new CancellationTokenSource(_attemptTimeout, timeProvider);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, attemptTimeoutCts.Token);
 
             HttpResponseMessage? response = null;
             try
             {
-                response = await base.SendAsync(attemptRequest, cancellationToken);
+                response = await base.SendAsync(attemptRequest, linkedCts.Token);
                 if (!IsTransientStatusCode(response.StatusCode) || attempt >= _maxRetries)
                 {
                     return response;
@@ -50,6 +53,25 @@ public sealed class GenesysTransientRetryHandler(
                 TimeSpan delay = ComputeBackoffDelay(attempt);
                 logger.GenesysTransientNetworkRetry(
                     ex,
+                    attempt + 1,
+                    _maxRetries,
+                    (int)delay.TotalMilliseconds);
+
+                await Task.Delay(delay, timeProvider, cancellationToken);
+            }
+            catch (OperationCanceledException) when (attemptTimeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                response?.Dispose();
+                if (attempt >= _maxRetries)
+                {
+                    throw new TaskCanceledException(
+                        $"Genesys HTTP attempt timed out after {_attemptTimeout.TotalSeconds:0.#} seconds.",
+                        new TimeoutException());
+                }
+
+                TimeSpan delay = ComputeBackoffDelay(attempt);
+                logger.GenesysTransientTimeoutRetry(
+                    (int)_attemptTimeout.TotalSeconds,
                     attempt + 1,
                     _maxRetries,
                     (int)delay.TotalMilliseconds);

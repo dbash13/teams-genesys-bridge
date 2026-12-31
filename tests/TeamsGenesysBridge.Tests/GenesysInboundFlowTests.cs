@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -245,6 +246,89 @@ public sealed class GenesysInboundFlowTests : IDisposable
         Assert.Empty(replies);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task TeamsInboundHandler_AcceptsPersonalConversationScope(bool? isGroup)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-personal",
+            "https://smba.trafficmanager.net/emea/",
+            "Hello from personal chat",
+            conversationType: "personal",
+            isGroup: isGroup);
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Single(recordingGenesys.Sent);
+        Assert.Empty(replies);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("personal", true)]
+    [InlineData("groupChat", false)]
+    [InlineData("groupChat", null)]
+    [InlineData("channel", false)]
+    [InlineData("channel", null)]
+    public async Task TeamsInboundHandler_RejectsGroupAndChannelConversationScopes(
+        string? conversationType,
+        bool? isGroup)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        int ownerThreadId = Environment.CurrentManagedThreadId;
+        List<string?> rejectedReasons = [];
+
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (Environment.CurrentManagedThreadId == ownerThreadId
+                && instrument.Meter.Name == BridgeMetrics.MeterName
+                && instrument.Name == "bridge.inbound.rejected")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            foreach (KeyValuePair<string, object?> tag in tags)
+            {
+                if (tag.Key == "reason")
+                {
+                    rejectedReasons.Add(tag.Value?.ToString());
+                }
+            }
+        });
+        listener.Start();
+
+        using var localMetrics = new BridgeMetrics();
+        var recordingGenesys = new RecordingGenesysClient();
+        (TeamsInboundHandler handler, _) = CreateInboundHandler(recordingGenesys, metricsOverride: localMetrics);
+        List<string> replies = [];
+
+        MessageActivity activity = CreateMessageActivity(
+            AllowedTenantId,
+            AllowedTenantId,
+            "conv-group-or-channel",
+            "https://smba.trafficmanager.net/emea/",
+            "Message in unsupported scope",
+            conversationType: conversationType,
+            isGroup: isGroup);
+
+        await handler.HandleActivityAsync(activity, RecordReply(replies), ct);
+
+        Assert.Empty(recordingGenesys.Sent);
+        Assert.Empty(replies);
+        Assert.Equal(["unsupported_conversation_scope"], rejectedReasons);
+    }
+
     private static Func<string, CancellationToken, Task> RecordReply(List<string> replies)
     {
         return (text, _) =>
@@ -256,7 +340,8 @@ public sealed class GenesysInboundFlowTests : IDisposable
 
     private (TeamsInboundHandler Handler, RecipientIdCodec Codec) CreateInboundHandler(
         IGenesysClient genesysClient,
-        int maxMessageTextLength = 4_000)
+        int maxMessageTextLength = 4_000,
+        BridgeMetrics? metricsOverride = null)
     {
         IOptions<BridgeOptions> options = Options.Create(new BridgeOptions
         {
@@ -279,7 +364,7 @@ public sealed class GenesysInboundFlowTests : IDisposable
             codec,
             genesysClient,
             options,
-            _metrics,
+            metricsOverride ?? _metrics,
             NullLogger<TeamsInboundHandler>.Instance);
 
         return (handler, codec);
@@ -291,8 +376,26 @@ public sealed class GenesysInboundFlowTests : IDisposable
         string conversationId,
         string serviceUrl,
         string text,
-        string? attachmentContentType = null)
+        string? attachmentContentType = null,
+        string? conversationType = null,
+        bool? isGroup = null)
     {
+        Dictionary<string, object?> conversation = new()
+        {
+            ["id"] = conversationId,
+            ["tenantId"] = conversationTenantId
+        };
+
+        if (conversationType is not null)
+        {
+            conversation["conversationType"] = conversationType;
+        }
+
+        if (isGroup.HasValue)
+        {
+            conversation["isGroup"] = isGroup.Value;
+        }
+
         object payload = attachmentContentType is not null
             ? new
             {
@@ -301,7 +404,7 @@ public sealed class GenesysInboundFlowTests : IDisposable
                 text,
                 serviceUrl,
                 from = new { id = "user-1", name = "Alice" },
-                conversation = new { id = conversationId, tenantId = conversationTenantId },
+                conversation,
                 channelData = new { tenant = new { id = tenantId } },
                 attachments = new[] { new { contentType = attachmentContentType, name = "file" } }
             }
@@ -312,7 +415,7 @@ public sealed class GenesysInboundFlowTests : IDisposable
                 text,
                 serviceUrl,
                 from = new { id = "user-1", name = "Alice" },
-                conversation = new { id = conversationId, tenantId = conversationTenantId },
+                conversation,
                 channelData = new { tenant = new { id = tenantId } }
             };
 

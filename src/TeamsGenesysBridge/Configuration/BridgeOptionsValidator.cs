@@ -52,6 +52,34 @@ public sealed class BridgeOptionsValidator(
             failures.Add("Bridge:MaxMessageTextLength must be between 1 and 4096.");
         }
 
+        if (options.PublicPort is < 1 or > 65535)
+        {
+            failures.Add("Bridge:PublicPort must be between 1 and 65535.");
+        }
+
+        if (options.ManagementPort is < 1 or > 65535)
+        {
+            failures.Add("Bridge:ManagementPort must be between 1 and 65535.");
+        }
+        else if (options.ManagementPort == options.PublicPort)
+        {
+            failures.Add("Bridge:ManagementPort must differ from Bridge:PublicPort.");
+        }
+
+        if (!environment.IsDevelopment())
+        {
+            string? allowedHosts = configuration["AllowedHosts"];
+            string[] hostEntries = string.IsNullOrWhiteSpace(allowedHosts)
+                ? []
+                : allowedHosts.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+            if (hostEntries.Length == 0
+                || hostEntries.Any(entry => string.Equals(entry, "*", StringComparison.Ordinal)))
+            {
+                failures.Add("AllowedHosts must specify explicit hostnames outside the Development environment and cannot contain '*'.");
+            }
+        }
+
         if (options.ShutdownTimeoutSeconds is < 5 or > 300)
         {
             failures.Add("Bridge:ShutdownTimeoutSeconds must be between 5 and 300.");
@@ -59,17 +87,35 @@ public sealed class BridgeOptionsValidator(
 
         if (options.TrustForwardedHeaders)
         {
-            if (options.KnownProxies is null || options.KnownProxies.Length == 0)
+            int nonEmptyProxies = options.KnownProxies?.Count(static p => !string.IsNullOrWhiteSpace(p)) ?? 0;
+            int nonEmptyNetworks = options.KnownIPNetworks?.Count(static n => !string.IsNullOrWhiteSpace(n)) ?? 0;
+
+            if (nonEmptyProxies == 0 && nonEmptyNetworks == 0)
             {
-                failures.Add("Bridge:KnownProxies must specify at least one proxy IP when Bridge:TrustForwardedHeaders is enabled.");
+                failures.Add("Bridge:KnownProxies or Bridge:KnownIPNetworks must specify at least one proxy IP or CIDR network when Bridge:TrustForwardedHeaders is enabled.");
             }
-            else
+
+            if (options.KnownProxies is not null)
             {
                 foreach (string proxy in options.KnownProxies)
                 {
-                    if (!IPAddress.TryParse(proxy, out _))
+                    if (!IPAddress.TryParse(proxy?.Trim(), out _))
                     {
                         failures.Add($"Bridge:KnownProxies contains an invalid IP address '{proxy}'.");
+                    }
+                }
+            }
+
+            if (options.KnownIPNetworks is not null)
+            {
+                foreach (string network in options.KnownIPNetworks)
+                {
+                    string? trimmed = network?.Trim();
+                    if (string.IsNullOrEmpty(trimmed)
+                        || !trimmed.Contains('/', StringComparison.Ordinal)
+                        || !IPNetwork.TryParse(trimmed, out _))
+                    {
+                        failures.Add($"Bridge:KnownIPNetworks contains an invalid CIDR network '{network}'.");
                     }
                 }
             }
@@ -131,6 +177,11 @@ public sealed class BridgeOptionsValidator(
         {
             failures.Add("Bridge:Genesys:MaxRetryAttempts must be between 0 and 5.");
         }
+
+        if (genesys.WebhookReplayWindowSeconds is < 1 or > 3600)
+        {
+            failures.Add("Bridge:Genesys:WebhookReplayWindowSeconds must be between 1 and 3600.");
+        }
     }
 
     private void ValidateAzureAdConfiguration(List<string> failures)
@@ -150,6 +201,51 @@ public sealed class BridgeOptionsValidator(
         if (!Guid.TryParse(clientId, out Guid clientGuid) || clientGuid == Guid.Empty)
         {
             failures.Add("AzureAd:ClientId must be a valid non-empty GUID.");
+        }
+
+        string? tenantId = configuration["AzureAd:TenantId"];
+        if (!Guid.TryParse(tenantId, out Guid tenantGuid) || tenantGuid == Guid.Empty)
+        {
+            failures.Add("AzureAd:TenantId must be a valid non-empty GUID.");
+        }
+
+        IConfigurationSection[] credentialEntries = [.. configuration.GetSection("AzureAd:ClientCredentials").GetChildren()];
+        if (credentialEntries.Length == 0)
+        {
+            if (!environment.IsDevelopment())
+            {
+                failures.Add("AzureAd:ClientCredentials must specify at least one credential outside the Development environment.");
+            }
+
+            return;
+        }
+
+        foreach (IConfigurationSection entry in credentialEntries)
+        {
+            string? sourceType = entry["SourceType"];
+            if (string.Equals(sourceType, "SignedAssertionFilePath", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (string.Equals(sourceType, "Path", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(entry["CertificateDiskPath"]))
+                {
+                    failures.Add("AzureAd:ClientCredentials entry with SourceType 'Path' requires CertificateDiskPath.");
+                }
+            }
+            else if (string.Equals(sourceType, "ClientSecret", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(entry["ClientSecret"]))
+                {
+                    failures.Add("AzureAd:ClientCredentials entry with SourceType 'ClientSecret' requires ClientSecret.");
+                }
+            }
+            else
+            {
+                failures.Add($"AzureAd:ClientCredentials entry has unsupported or missing SourceType '{sourceType}'.");
+            }
         }
     }
 

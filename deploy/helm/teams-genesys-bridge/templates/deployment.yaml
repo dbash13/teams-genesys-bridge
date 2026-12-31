@@ -1,11 +1,37 @@
 {{- if not (has .Values.botAuth.mode (list "workloadIdentity" "certificate" "clientSecret")) -}}
 {{- fail (printf "botAuth.mode must be 'workloadIdentity', 'certificate', or 'clientSecret' (got %q)" .Values.botAuth.mode) -}}
 {{- end -}}
+{{- if and (eq .Values.botAuth.mode "workloadIdentity") (not .Values.workloadIdentity.enabled) -}}
+{{- fail "workloadIdentity.enabled must be true when botAuth.mode='workloadIdentity'" -}}
+{{- end -}}
 {{- $useWorkloadIdentity := and (eq .Values.botAuth.mode "workloadIdentity") .Values.workloadIdentity.enabled -}}
 {{- $secretName := required "secrets.existingSecretName is required (use Key Vault CSI, External Secrets, or kubectl secret)" .Values.secrets.existingSecretName -}}
 {{- $botClientId := required "workloadIdentity.botClientId is required" .Values.workloadIdentity.botClientId -}}
+{{- $botHomeTenantId := required "workloadIdentity.botHomeTenantId is required" .Values.workloadIdentity.botHomeTenantId -}}
 {{- $allowedTenantId := required "bridge.allowedTenantId is required" .Values.bridge.allowedTenantId -}}
 {{- $integrationId := required "bridge.genesys.integrationId is required" .Values.bridge.genesys.integrationId -}}
+{{- $mgmtPort := int .Values.bridge.managementPort -}}
+{{- if or (le $mgmtPort 0) (gt $mgmtPort 65535) (eq $mgmtPort 8080) -}}
+{{- fail (printf "bridge.managementPort must be between 1 and 65535 and differ from 8080 (got %d)" $mgmtPort) -}}
+{{- end -}}
+{{- $allowedHostsRaw := default .Values.exposure.hostname .Values.bridge.allowedHosts | trim -}}
+{{- if not $allowedHostsRaw -}}
+{{- fail "bridge.allowedHosts or exposure.hostname is required (AllowedHosts cannot be empty)" -}}
+{{- end -}}
+{{- $allowedHostEntries := list -}}
+{{- range (splitList ";" $allowedHostsRaw) -}}
+{{- $entry := trim . -}}
+{{- if eq $entry "*" -}}
+{{- fail "bridge.allowedHosts / exposure.hostname must not contain wildcard '*'" -}}
+{{- end -}}
+{{- if $entry -}}
+{{- $allowedHostEntries = append $allowedHostEntries $entry -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $allowedHostEntries) 0 -}}
+{{- fail "bridge.allowedHosts or exposure.hostname must contain at least one non-empty host" -}}
+{{- end -}}
+{{- $allowedHosts := join ";" $allowedHostEntries -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +49,7 @@ spec:
       {{- if .Values.metrics.prometheus.scrape }}
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/port: {{ $mgmtPort | quote }}
         prometheus.io/path: "/metrics"
       {{- end }}
       labels:
@@ -61,6 +87,9 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            - name: management
+              containerPort: {{ $mgmtPort }}
+              protocol: TCP
           {{- if gt (int .Values.preStopSleepSeconds) 0 }}
           lifecycle:
             preStop:
@@ -71,15 +100,15 @@ spec:
             - name: ASPNETCORE_ENVIRONMENT
               value: "Production"
             - name: ASPNETCORE_HTTP_PORTS
-              value: "8080"
+              value: {{ printf "8080;%d" $mgmtPort | quote }}
+            - name: AllowedHosts
+              value: {{ $allowedHosts | quote }}
             - name: DOTNET_EnableDiagnostics
               value: "0"
             - name: AzureAd__ClientId
               value: {{ $botClientId | quote }}
-            {{- if .Values.workloadIdentity.botHomeTenantId }}
             - name: AzureAd__TenantId
-              value: {{ .Values.workloadIdentity.botHomeTenantId | quote }}
-            {{- end }}
+              value: {{ $botHomeTenantId | quote }}
             {{- if $useWorkloadIdentity }}
             - name: AzureAd__ClientCredentials__0__SourceType
               value: "SignedAssertionFilePath"
@@ -106,6 +135,8 @@ spec:
             {{- end }}
             - name: Bridge__AllowedTenantId
               value: {{ $allowedTenantId | quote }}
+            - name: Bridge__ManagementPort
+              value: {{ $mgmtPort | quote }}
             - name: Bridge__MaxRequestBodyBytes
               value: {{ .Values.bridge.maxRequestBodyBytes | quote }}
             - name: Bridge__MaxMessageTextLength
@@ -121,6 +152,10 @@ spec:
             {{- range $idx, $proxy := .Values.bridge.knownProxies }}
             - name: {{ printf "Bridge__KnownProxies__%d" $idx }}
               value: {{ $proxy | quote }}
+            {{- end }}
+            {{- range $idx, $cidr := .Values.bridge.knownIPNetworks }}
+            - name: {{ printf "Bridge__KnownIPNetworks__%d" $idx }}
+              value: {{ $cidr | quote }}
             {{- end }}
             {{- if .Values.bridge.messages.unsupportedAttachmentReply }}
             - name: Bridge__UnsupportedAttachmentReply
@@ -148,6 +183,10 @@ spec:
               value: {{ .Values.bridge.genesys.requestTimeoutSeconds | quote }}
             - name: Bridge__Genesys__MaxRetryAttempts
               value: {{ .Values.bridge.genesys.maxRetryAttempts | quote }}
+            - name: Bridge__Genesys__WebhookReplayWindowSeconds
+              value: {{ .Values.bridge.genesys.webhookReplayWindowSeconds | quote }}
+            - name: Bridge__Genesys__RequireWebhookTimestamp
+              value: {{ .Values.bridge.genesys.requireWebhookTimestamp | quote }}
             - name: Bridge__Genesys__ClientId
               valueFrom:
                 secretKeyRef:
@@ -180,20 +219,20 @@ spec:
           startupProbe:
             httpGet:
               path: /health/ready
-              port: http
+              port: management
             periodSeconds: 5
             failureThreshold: 12
           livenessProbe:
             httpGet:
               path: /health/live
-              port: http
+              port: management
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /health/ready
-              port: http
+              port: management
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3

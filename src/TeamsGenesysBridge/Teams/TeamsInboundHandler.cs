@@ -46,6 +46,20 @@ public sealed class TeamsInboundHandler(
             return;
         }
 
+        // Only 1:1 personal chats are supported; silently drop group/channel scopes to avoid leaking replies.
+        var conversation = activity.Conversation;
+        string? conversationType = conversation?.ConversationType is { } ct ? ct.ToString() : null;
+        if (conversation?.IsGroup == true
+            || (!string.IsNullOrWhiteSpace(conversationType)
+                && !string.Equals(conversationType, "personal", StringComparison.OrdinalIgnoreCase)))
+        {
+            logger.UnsupportedTeamsConversationScope(
+                LogSanitizer.Sanitize(conversationType),
+                conversation?.IsGroup ?? false);
+            metrics.RecordInboundRejected("unsupported_conversation_scope");
+            return;
+        }
+
         string? conversationId = activity.Conversation?.Id;
         Uri? serviceUrl = activity.ServiceUrl;
         if (string.IsNullOrWhiteSpace(conversationId) || !serviceUrlValidator.IsAllowed(serviceUrl))
