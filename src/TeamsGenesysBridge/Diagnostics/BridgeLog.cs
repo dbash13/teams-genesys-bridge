@@ -48,6 +48,15 @@ internal static partial class BridgeLog
         string conversationId);
 
     [LoggerMessage(
+        EventId = 1006,
+        Level = LogLevel.Warning,
+        Message = "Rejected Teams message from unsupported conversation scope (conversationType: {ConversationType}, isGroup: {IsGroup}).")]
+    public static partial void UnsupportedTeamsConversationScope(
+        this ILogger logger,
+        string conversationType,
+        bool isGroup);
+
+    [LoggerMessage(
         EventId = 2001,
         Level = LogLevel.Warning,
         Message = "Rejected Genesys webhook due to invalid HMAC signature.")]
@@ -87,6 +96,28 @@ internal static partial class BridgeLog
         string conversationId);
 
     [LoggerMessage(
+        EventId = 2006,
+        Level = LogLevel.Warning,
+        Message = "Rejected Genesys webhook because channel.time timestamp is missing.")]
+    public static partial void MissingWebhookTimestamp(this ILogger logger);
+
+    [LoggerMessage(
+        EventId = 2007,
+        Level = LogLevel.Warning,
+        Message = "Rejected Genesys webhook because channel.time timestamp '{Timestamp}' is invalid.")]
+    public static partial void InvalidWebhookTimestamp(
+        this ILogger logger,
+        string timestamp);
+
+    [LoggerMessage(
+        EventId = 2008,
+        Level = LogLevel.Warning,
+        Message = "Rejected Genesys webhook because channel.time timestamp '{Timestamp}' is outside the allowed replay window.")]
+    public static partial void ExpiredWebhookTimestamp(
+        this ILogger logger,
+        string timestamp);
+
+    [LoggerMessage(
         EventId = 3001,
         Level = LogLevel.Error,
         Message = "Genesys OAuth token acquisition failed with HTTP {StatusCode} (ININ-Correlation-Id: {CorrelationId}).")]
@@ -122,6 +153,17 @@ internal static partial class BridgeLog
     public static partial void GenesysTransientNetworkRetry(
         this ILogger logger,
         Exception exception,
+        int nextAttempt,
+        int maxRetries,
+        int delayMs);
+
+    [LoggerMessage(
+        EventId = 3005,
+        Level = LogLevel.Warning,
+        Message = "Genesys HTTP attempt timed out after {TimeoutSeconds} s; retrying attempt {NextAttempt}/{MaxRetries} after {DelayMs} ms.")]
+    public static partial void GenesysTransientTimeoutRetry(
+        this ILogger logger,
+        int timeoutSeconds,
         int nextAttempt,
         int maxRetries,
         int delayMs);

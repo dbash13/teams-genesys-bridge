@@ -12,7 +12,8 @@ public sealed record GenesysOutboundWebhookPayload(
 public sealed record GenesysWebhookChannel(
     [property: JsonPropertyName("id")] string? Id,
     [property: JsonPropertyName("to")] GenesysWebhookParticipant? To,
-    [property: JsonPropertyName("from")] GenesysWebhookParticipant? From);
+    [property: JsonPropertyName("from")] GenesysWebhookParticipant? From,
+    [property: JsonPropertyName("time")] string? Time = null);
 
 public sealed record GenesysWebhookParticipant(
     [property: JsonPropertyName("id")] string? Id);
