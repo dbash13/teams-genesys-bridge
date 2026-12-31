@@ -19,10 +19,10 @@ jobs:
       TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET from global.json
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
 
@@ -35,15 +35,58 @@ jobs:
       - name: Build and run tests (Release)
         run: dotnet test --no-restore -c Release --solution TeamsGenesysBridge.slnx
 
+      - name: Build native .NET container archive
+        run: |
+          mkdir -p ./dist
+          dotnet publish src/TeamsGenesysBridge/TeamsGenesysBridge.csproj \
+            -c Release \
+            -r linux-x64 \
+            /t:PublishContainer \
+            -p:ContainerArchiveOutputPath=./dist/bridge-image.tar \
+            -p:ContainerImageTag=0.1.0-ci
+
+      - name: Scan bridge container image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          input: "./dist/bridge-image.tar"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
+      - name: Resolve pinned cloudflared image from Helm values
+        id: cloudflared
+        run: |
+          CF_REPO=$(yq -r '.exposure.cloudflare.image.repository' deploy/helm/teams-genesys-bridge/values.yaml)
+          CF_TAG=$(yq -r '.exposure.cloudflare.image.tag' deploy/helm/teams-genesys-bridge/values.yaml)
+          CF_DIGEST=$(yq -r '.exposure.cloudflare.image.digest // ""' deploy/helm/teams-genesys-bridge/values.yaml)
+          if [ -n "$CF_DIGEST" ]; then
+            CF_IMAGE="${CF_REPO}@${CF_DIGEST}"
+          else
+            CF_IMAGE="${CF_REPO}:${CF_TAG}"
+          fi
+          echo "image=${CF_IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Scan cloudflared container image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "${{ steps.cloudflared.outputs.image }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
   helm:
     name: Validate Helm Chart & Raw Manifests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Lint Helm chart (Cloudflare default)
         run: |
@@ -92,3 +135,49 @@ jobs:
             -f deploy/clients/example-client.values.yaml \
             --set image.tag=0.1.0-ci \
             --set botAuth.mode=clientSecret > /dev/null
+
+      - name: Verify fail-closed Helm template guards
+        run: |
+          assert_fails() {
+            local desc="$1"
+            shift
+            if helm template bridge-ci deploy/helm/teams-genesys-bridge \
+              -n bridge-ci \
+              -f deploy/clients/example-client.values.yaml \
+              --set image.tag=0.1.0-ci "$@" > /dev/null 2>&1; then
+              echo "FAIL: Expected Helm render to fail for: $desc" >&2
+              exit 1
+            fi
+            echo "PASS (rejected as expected): $desc"
+          }
+
+          assert_fails "NetworkPolicy enabled with deployConnector=false and empty ingress selectors" \
+            --set networkPolicy.enabled=true \
+            --set exposure.cloudflare.deployConnector=false \
+            --set networkPolicy.ingressNamespaceSelector=null \
+            --set networkPolicy.ingressPodSelector=null
+
+          assert_fails "Ingress exposure with TLS disabled" \
+            --set exposure.mode=ingress \
+            --set exposure.ingress.tls.enabled=false
+
+          assert_fails "botAuth.mode=workloadIdentity with workloadIdentity.enabled=false" \
+            --set botAuth.mode=workloadIdentity \
+            --set workloadIdentity.enabled=false
+
+          assert_fails "botAuth.mode=workloadIdentity with empty botHomeTenantId" \
+            --set botAuth.mode=workloadIdentity \
+            --set workloadIdentity.botHomeTenantId=""
+
+          assert_fails "Empty exposure.hostname and empty bridge.allowedHosts" \
+            --set exposure.hostname="" \
+            --set bridge.allowedHosts=""
+
+          assert_fails "Ingress authenticatedOriginPulls enabled without secretName" \
+            --set exposure.mode=ingress \
+            --set exposure.ingress.tls.secretName=bridge-ci-tls \
+            --set exposure.ingress.authenticatedOriginPulls.enabled=true \
+            --set exposure.ingress.authenticatedOriginPulls.secretName=""
+
+      - name: Validate raw Kubernetes example manifest YAML syntax
+        run: python3 -c 'import yaml; list(yaml.safe_load_all(open("deploy/k8s/bridge-client.example.yaml")))'
